@@ -1,4 +1,5 @@
-// Assemble la page. index.html charge ses données dans tiles/ au fil du zoom ; offline.html contient tout.
+// Assemble la page. index.html charge ses données dans tiles/ au fil du zoom ; offline.html contient toute
+// la carte, sauf le détail plus fin que 622 m, trop lourd pour un seul fichier.
 import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -39,15 +40,18 @@ const page = read('src/page.html')
 // version hors ligne : les fichiers en base64, bout à bout, avec la position de chacun
 let at = 0;
 const index = {},
-  chunks = tiles.map(([n, b]) => {
-    const s = b.toString('base64');
-    index[n] = [at, s.length];
-    at += s.length;
-    return s;
-  });
+  chunks = tiles
+    .filter(([n]) => !/^\d+m\//.test(n))
+    .map(([n, b]) => {
+      const s = b.toString('base64');
+      index[n] = [at, s.length];
+      at += s.length;
+      return s;
+    });
 const offline = page
   .replace('<!--HEAD-->\n', '')
-  .replace(/<!--WEB-->[^]*?<!--\/WEB-->/, '')
+  .replace(/<!--WEB-->[^]*?<!--\/WEB-->/g, '')
+  .replace(/<!--\/?OFF-->/g, '')
   .replace(
     '<!--DATA-->',
     () =>
@@ -55,8 +59,8 @@ const offline = page
   );
 const online = page
   .replace('<!--HEAD-->', `<script>(window.first = fetch('tiles/overview.bin?v=${version}')).catch(() => {})</script>`)
-  .replace('<!--WEB-->', '')
-  .replace('<!--/WEB-->', '')
+  .replace(/<!--OFF-->[^]*?<!--\/OFF-->/g, '')
+  .replace(/<!--\/?WEB-->/g, '')
   .replace('<!--DATA-->\n', '')
   .replace('__OFFLINE__', Math.round(offline.length / 1e6));
 

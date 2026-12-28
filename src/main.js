@@ -20,7 +20,8 @@ const nf = new Intl.NumberFormat('fr-FR'),
 const cv = $('#c'),
   panel = $('#panel'),
   tip = $('#tip'),
-  D = Math.PI / 180;
+  D = Math.PI / 180,
+  NEAR = offline ? 1.1 : 0.3; // distance minimale : sans tuiles fines, inutile de s'approcher davantage
 const fail = (t, x) => {
   $('#load').hidden = false;
   $('#load').classList.add('err');
@@ -50,9 +51,9 @@ async function start() {
     enableDamping: true,
     dampingFactor: 0.09,
     zoomToCursor: true,
-    minDistance: 1.1,
+    minDistance: NEAR,
     maxDistance: 150,
-    maxPolarAngle: 80 * D,
+    maxPolarAngle: 85 * D,
     zoomSpeed: 1.1,
     rotateSpeed: 0.7,
   });
@@ -90,11 +91,19 @@ async function start() {
     stirred = true,
     hold = false,
     calmSince = 0,
-    said = '';
+    said = '',
+    az = 0, // direction du soleil
+    zoomed = 0; // distance à l'image précédente
   // facteur appliqué aux hauteurs à la distance d : 1 en relief réel (t = 0), davantage de loin en relief accentué (t = 1)
   const height = (d, t) => (30 * Math.pow(Math.min(1.12, d / 76), 0.52)) ** t;
   // les ombres sont renforcées de loin, sinon le relief réel ne se verrait plus
-  const shade = (d, E, t) => 1.3 * d ** 0.41 * (1 - t) + (E < 11 ? E : 11 + (E - 11) * 0.1) * t;
+  const shade = (d, E, t) => Math.max(1, 1.3 * d ** 0.41) * (1 - t) + (E < 11 ? E : 11 + (E - 11) * 0.1) * t;
+  const smooth = (a, b, x) => {
+    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  // plus on s'approche, plus la vue s'incline : le relief se voit de côté
+  const lean = (d) => 24 * D * (1 - smooth(Math.log(0.7), Math.log(14), Math.log(d)));
   const wake = () => {
     awake = performance.now();
     e.dirty = stirred = true;
@@ -166,8 +175,8 @@ async function start() {
     const v = VIEWS[n]?.[tall ? 1 : 0];
     if (!v) return overview();
     const [x, z] = lonLatToScene(v[0], v[1]),
-      k = Math.max(1, 1.25 / (W / H));
-    return { t: new Vector3(x, 0, z), d: v[2] * k, pol: v[3] * D, az: v[4] * D };
+      k = Math.max(1, 1.25 / (W / H)); // fenêtre étroite : un peu de recul
+    return { t: new Vector3(x, 0, z), d: Math.max(NEAR, v[2] * (v[2] < 2 ? k ** 0.4 : k)), pol: v[3] * D, az: v[4] * D };
   };
   const now = () => {
     const o = cam.position.clone().sub(ctl.target),
@@ -185,6 +194,7 @@ async function start() {
   const put = (p) => {
     ctl.target.copy(p.t);
     aim(cam, p);
+    zoomed = 0; // une vue choisie garde son inclinaison
   };
   // demande le détail utile à une caméra, pour une image de px pixels de haut
   function want(c, focus, px = H * Math.min(2, devicePixelRatio || 1)) {
@@ -213,8 +223,10 @@ async function start() {
     glide(pose(n), ms);
   };
   const nudge = (z, r) => {
-    const b = fly ? { ...fly.b, t: fly.b.t.clone() } : now();
-    b.d = Math.min(ctl.maxDistance, Math.max(ctl.minDistance, b.d * z));
+    const b = fly ? { ...fly.b, t: fly.b.t.clone() } : now(),
+      d = b.d;
+    b.d = Math.min(ctl.maxDistance, Math.max(ctl.minDistance, d * z));
+    b.pol = Math.min(ctl.maxPolarAngle, Math.max(0.02, b.pol + lean(b.d) - lean(d)));
     b.az += r * D;
     mark('');
     glide(b, 520);
@@ -233,7 +245,7 @@ async function start() {
     if (ray.y > -0.01) return null;
     const E = e.u.uE.value,
       top = 5600 * E,
-      h = (t) => Math.max(0, field.height(o.x + ray.x * t, o.z + ray.z * t)) * E;
+      h = (t) => Math.max(0, field.height(o.x + ray.x * t, o.z + ray.z * t, !tall)) * E;
     let t = Math.max(0, (o.y - top) / -ray.y),
       end = o.y / -ray.y,
       n = 90,
@@ -269,7 +281,7 @@ async function start() {
     if (!p) return hideTip();
     const c = field.classAt(p[0], p[1], true),
       k = c & 15,
-      m = Math.round(field.height(p[0], p[1]) / 5) * 5,
+      m = Math.round(field.height(p[0], p[1], !tall) / 5) * 5,
       r = field.names[Math.min(429, ((p[1] / SZ + 0.5) * 430) | 0) * 512 + Math.min(511, ((p[0] / SX + 0.5) * 512) | 0)];
     tip.firstChild.textContent = NAMES[r] || (k ? 'Terre' : 'Mer');
     const fond = -m - (NAMES[r] === 'Mer Caspienne' ? 28 : 0),
@@ -364,7 +376,7 @@ async function start() {
   };
   const setSun = () => {
     const a = +sun.value;
-    e.setSun(a, 38);
+    az = a;
     $('#sunv').textContent = dirs[Math.round(a / 45) % 8];
     sun.setAttribute('aria-valuetext', dirs[Math.round(a / 45) % 8]);
     wake();
@@ -377,6 +389,7 @@ async function start() {
   };
   $('#rivers').onchange = (v) => {
     e.u.uShow.value = v.target.checked ? 1 : 0;
+    e.fine.repaint();
     wake();
   };
   $('#names').onchange = (v) => {
@@ -447,17 +460,21 @@ async function start() {
   const v3 = new Vector3();
   function place() {
     const d = cam.position.distanceTo(ctl.target),
+      mist = cam.position.y < 3 ? 9 * Math.max(cam.position.y, 0.1) : 1e9,
       boxes = [];
     for (const g of tags) {
       if (!g.w) {
         g.w = g.t.offsetWidth + 8;
         g.h = g.t.offsetHeight + 4;
       }
-      v3.set(g.x, Math.max(0, field.height(g.x, g.z)) * e.u.uE.value, g.z).project(cam);
+      v3.set(g.x, Math.max(0, field.height(g.x, g.z, !tall)) * e.u.uE.value, g.z);
+      const clear = v3.distanceTo(cam.position) < mist;
+      v3.project(cam);
       const x = (v3.x * 0.5 + 0.5) * W,
         y = (0.5 - v3.y * 0.5) * H - (g.k === 'p' ? 12 : 0);
       const bx = [x - g.w / 2, y - g.h / 2, x + g.w / 2, y + g.h / 2],
         ok =
+          clear &&
           d < g.far &&
           v3.z < 1 &&
           bx[0] > (wide() ? offs * 2 : 0) &&
@@ -505,6 +522,13 @@ async function start() {
       wake();
     } else {
       ctl.update();
+      const n = now(),
+        tilt = zoomed ? lean(n.d) - lean(zoomed) : 0;
+      if (Math.abs(tilt) > 1e-5) {
+        n.pol = Math.min(ctl.maxPolarAngle, Math.max(0.02, n.pol + tilt));
+        put(n);
+      }
+      zoomed = n.d;
       const T = ctl.target,
         x = Math.max(-SX / 2, Math.min(SX / 2, T.x)),
         z = Math.max(-SZ / 2, Math.min(SZ / 2, T.z));
@@ -523,16 +547,24 @@ async function start() {
       e.setRelief(E, S, k);
       wake();
     }
-    ctl.minDistance = 1.1 + 0.7 * k;
-    const s = tall
-      ? `Montagnes ${Math.round(height(d, 1))} fois plus hautes qu’en vrai dans cette vue.`
-      : 'Vraies proportions. De loin, les montagnes paraissent presque plates.';
-    if (s !== txt) txt = $('#relv').textContent = s;
-    const fl = Math.max(0, field.height(cam.position.x, cam.position.z)) * e.u.uE.value + 0.05 + 0.17 * k;
-    if (cam.position.y < fl) {
-      cam.position.y = fl;
+    ctl.minDistance = NEAR + (1.8 - NEAR) * k;
+    // soleil plus bas quand on s'approche : les versants se détachent
+    const el = 38 - 11 * (1 - k) * smooth(9, 2, d);
+    if (az !== e.az || Math.abs(el - e.el) > 0.05) {
+      e.setSun(az, el);
       wake();
     }
+    const s = tall
+      ? `Montagnes ${Math.round(height(d, 1))} fois plus hautes qu’en vrai dans cette vue.`
+      : 'Vraies proportions. Approchez-vous des montagnes pour les voir se dresser.';
+    if (s !== txt) txt = $('#relv').textContent = s;
+    const soil = Math.max(0, field.height(cam.position.x, cam.position.z, !k)) * e.u.uE.value,
+      gap = 0.014 + 0.2 * k;
+    if (cam.position.y < soil + gap) {
+      cam.position.y = soil + gap;
+      wake();
+    }
+    e.clear = cam.position.y - soil;
     // résolution réduite pendant le mouvement si l'affichage peine, pleine à l'arrêt
     const moving = t - awake < 220;
     if (moving && e.dirty) {
@@ -555,7 +587,7 @@ async function start() {
       wishAt = t;
       stirred = false;
       want(cam, ctl.target);
-    } else if (loader.fails && !loader.busy && performance.now() >= loader.retry) loader.request(wish);
+    } else if (loader.idle && loader.missing(wish)) loader.request(wish); // un téléchargement a échoué
     if (!loader.missing(wish)) calmSince = t;
     const word = t - calmSince < 600 ? '' : loader.fails > 1 ? 'Détail indisponible pour le moment' : 'Chargement du détail…';
     if (word !== said) {
@@ -598,7 +630,7 @@ async function start() {
   }, 60);
   const at = (lo, la) => {
     const [x, z] = lonLatToScene(lo, la),
-      v = new Vector3(x, Math.max(0, field.height(x, z)) * e.u.uE.value, z).project(cam);
+      v = new Vector3(x, Math.max(0, field.height(x, z, !tall)) * e.u.uE.value, z).project(cam);
     return [(v.x * 0.5 + 0.5) * W, (0.5 - v.y * 0.5) * H];
   };
   window.carte = {

@@ -83,9 +83,9 @@ log("types foret")
 for k in range(3):
     F[1 + k] = F[1 + k] + np.where(typ == k, unkC, 0).astype(np.uint8)
     F[4 + k] = F[4 + k] + np.where(typ == k, unkO, 0).astype(np.uint8)
-# --- remplissage des villes par la couverture alentour (hors urbain et hors eau)
+# --- remplissage des villes par la couverture alentour (hors urbain, eau et glace : une ville de vallee ne devient pas un glacier)
 best = None
-for c in range(1, 13):
+for c in range(1, 12):
     sc = np.log(up(local(F[c])) + 1e-9) + gumbel()
     if best is None:
         best, fill = sc, np.full((H8, W8), c, np.uint8)
@@ -94,6 +94,8 @@ for c in range(1, 13):
         best = np.where(m, sc, best)
         fill[m] = c
 log("remplissage urbain")
+for n, a in (("typ", typ), ("fill", fill), ("casp", casp)):  # repris par detail.py
+    np.save(WORK / f"{n}.npy", a)
 # --- surfaces en Europe geographique, a partir des fractions a 100 m
 eu = ~np.load(WORK / "hors.npy")
 km = PX * PX / 16 / 1e6

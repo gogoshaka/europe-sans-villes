@@ -1,6 +1,9 @@
 # Compression du relief en pyramide : chaque niveau est prédit par le précédent, agrandi ×2,
 # et seul l'écart est stocké, arrondi selon le relief local. Le décodeur est dans src/data.js.
+import zlib
+
 import numpy as np
+from grid import TILES
 from numba import njit, prange
 from scipy.ndimage import maximum_filter
 
@@ -35,18 +38,18 @@ def up(a):
 def step_map(h, sea, B, land, water):
     "indice du pas par bloc de B mailles ; land, water = (finesse, pas mini, pas maxi) en mètres"
     H, W = h.shape
-    pad = ((0, -H % B), (0, 0))
-    b = np.pad(h, pad, mode="edge").reshape(-1, B, W // B, B)
+    pad = ((0, -H % B), (0, -W % B))
+    b = np.pad(h, pad, mode="edge").reshape(-1, B, -(-W // B), B)
     R = b.max((1, 3)) - b.min((1, 3))
     R = 0.5 * R + 0.5 * maximum_filter(R, 3)
-    open_sea = np.pad(sea, pad, mode="edge").reshape(-1, B, W // B, B).mean((1, 3)) > 0.98
+    open_sea = np.pad(sea, pad, mode="edge").reshape(-1, B, -(-W // B), B).mean((1, 3)) > 0.98
     s = np.where(open_sea, np.clip(R / water[0], *water[1:]), np.clip(R / land[0], *land[1:])) * 4
     return np.abs(np.log(s[..., None]) - np.log(STEPS)).argmin(-1).astype(np.uint8)
 
 
 def residual(h, pred, steps, B):
     "écart arrondi au pas local (les petits écarts tombent à zéro) et altitude reconstruite"
-    S = STEPS[np.repeat(np.repeat(steps, B, 0), B, 1)[: h.shape[0]]]
+    S = STEPS[np.repeat(np.repeat(steps, B, 0), B, 1)[: h.shape[0], : h.shape[1]]]
     d = 4 * h - pred
     q = (np.sign(d) * np.floor(np.abs(d) / S + 0.38)).astype(np.int32)
     return q, pred + q * S
@@ -54,3 +57,30 @@ def residual(h, pred, steps, B):
 
 def zigzag(q):
     return np.where(q >= 0, 2 * q, -2 * q - 1)
+
+
+# --- fichiers
+def two_bytes(a):
+    a = a.astype(np.uint16)
+    return (a & 255).astype(np.uint8).tobytes() + (a >> 8).astype(np.uint8).tobytes()
+
+
+def nibbles(a):
+    return (a[:, ::2] | (a[:, 1::2] << 4)).astype(np.uint8).tobytes()
+
+
+def refine(c):
+    "milieux d'une grille dont une maille sur quatre est déjà connue : 0 et 1 désignent une voisine, sinon 2 + milieu"
+    p = c[::2, ::2]
+    right, down = np.roll(p, -1, 1), np.roll(p, -1, 0)
+    right[:, -1], down[-1] = p[:, -1], p[-1]
+    e, s, d = c[::2, 1::2], c[1::2, ::2], c[1::2, 1::2]
+    return [nibbles(np.where(a == b, 0, np.where(a == b2, 1, a + 2))) for a, b, b2 in ((e, p, right), (s, p, down), (d, e, s))]
+
+
+def write(name, *parts):
+    z = zlib.compress(b"".join(parts), 9)
+    path = TILES / f"{name}.bin"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(z)
+    return len(z)

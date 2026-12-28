@@ -3,10 +3,9 @@
 #   tiles/1/x-y.bin      256 × 256 mailles de 1,2 km
 #   tiles/0/x-y.bin      256 × 256 mailles de 622 m, complétant la tuile de niveau 1 qui la contient
 import shutil
-import zlib
 
 import numpy as np
-from codec import halve, residual, step_map, up, zigzag
+from codec import halve, nibbles, refine, residual, step_map, two_bytes, up, write, zigzag
 from grid import H8, PX, TILES, W8, WORK, X0, Y1, to_ll
 from scipy.ndimage import distance_transform_edt, gaussian_filter
 
@@ -19,28 +18,12 @@ QUALITY = {
     1: (16, (16, 0.5, 16), (4, 5, 80)),
     0: (32, (12, 0.5, 24), (2.5, 6, 96)),
 }
-
-
-def nibbles(a):
-    return (a[:, ::2] | (a[:, 1::2] << 4)).astype(np.uint8).tobytes()
-
-
-def two_bytes(a):
-    a = a.astype(np.uint16)
-    return (a & 255).astype(np.uint8).tobytes() + (a >> 8).astype(np.uint8).tobytes()
+SLOPE_156M, SLOPE_78M, SLOPE_39M = 3, 5, 10  # pente moyenne, en degrés, à partir de laquelle ce détail est fourni (detail.py)
 
 
 def blocks(a, n=128):
     "ordre par blocs : les mailles voisines restent proches dans le fichier"
     return [a[y : y + n, x : x + n] for y in range(0, a.shape[0], n) for x in range(0, a.shape[1], n)]
-
-
-def write(name, *parts):
-    z = zlib.compress(b"".join(parts), 9)
-    path = TILES / f"{name}.bin"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(z)
-    return len(z)
 
 
 # --- sources
@@ -90,6 +73,33 @@ print(f"relief : erreur moyenne {np.sqrt((err[~sea] ** 2).mean()):.1f} m sur ter
 patch = np.pad(rec, ((0, -H8 % 64), (0, 0)), mode="edge").reshape(-1, 64, W8 // 64, 64)
 low, high = patch.min((1, 3)) // 4, -(-patch.max((1, 3)) // 4)
 
+
+# --- où fournir un détail plus fin que 622 m (detail.py) : 156 m partout en Europe, davantage selon la pente moyenne
+def squares(a):
+    "moyenne par carré de 10 km"
+    return np.pad(a, ((0, -H8 % 64), (0, 0))).reshape(-1, 16, W8 // 16, 16).mean((1, 3), dtype=np.float32)
+
+
+def quarters(a):
+    "un bit par quart de carré"
+    a = a.astype(np.uint8)
+    return a[::2, ::2] | (a[::2, 1::2] << 1) | (a[1::2, ::2] << 2) | (a[1::2, 1::2] << 3)
+
+
+gy, gx = np.gradient(np.maximum(rec / 4, 0), PX)
+slope = squares(np.where(sea, 0, np.degrees(np.arctan(np.hypot(gx, gy)))))
+europe = squares(~sea & ~np.load(WORK / "hors.npy")) > 0
+near = distance_transform_edt(~europe) < 10  # l'Europe et 100 km alentour
+crags = (slope > SLOPE_39M) & near
+steep = (halve(slope) > SLOPE_78M) | (halve(crags.astype(float)) > 0)
+there = (
+    (halve(halve(slope)) > SLOPE_156M) | (halve(steep.astype(float)) > 0) | (halve(halve((near & (squares(~sea) > 0)).astype(float))) > 0)
+)
+there, crags = (there | (quarters(steep) << 1)).astype(np.uint8), quarters(crags)
+np.save(WORK / "there.npy", there)
+np.save(WORK / "crags.npy", crags)
+print(f"détail : {(there > 0).sum()} carrés de 40 km, {steep.sum()} de 20 km, {np.bitwise_count(crags).sum()} de 10 km")
+
 # --- aperçu : milieu dominant de chaque maille de 2,5 km, et le second s'il change vraiment la couleur moyenne
 part = np.stack([halve(halve((cls == c).astype(np.float32))) for c in range(14)])
 order = np.argsort(-part, axis=0, kind="stable")
@@ -118,6 +128,8 @@ total = write(
     np.load(WORK / "reg.npy").tobytes(),
     two_bytes(low),
     two_bytes(high),
+    there.tobytes(),
+    nibbles(crags),
 )
 print(f"aperçu : {total / 1e6:.2f} Mo")
 
@@ -138,15 +150,7 @@ sizes = []
 for y in range(0, H8, T):
     for x in range(0, W8, T):
         z = np.s_[y : y + T, x : x + T]
-        c, p = cls[z], cls[z][::2, ::2]
-        right, down = np.roll(p, -1, 1), np.roll(p, -1, 0)
-        right[:, -1], down[-1] = p[:, -1], p[-1]
-        # trois mailles sur quatre restent à donner : 0 et 1 désignent une voisine déjà connue, sinon 2 + milieu
-        e, s, d = c[::2, 1::2], c[1::2, ::2], c[1::2, 1::2]
-        e_, s_, d_ = (
-            np.where(a == b, 0, np.where(a == b2, 1, a + 2)).astype(np.uint8) for a, b, b2 in ((e, p, right), (s, p, down), (d, e, s))
-        )
-        sizes.append(write(f"0/{x // T}-{y // T}", res[0][z].astype(np.uint8).tobytes(), *map(nibbles, (e_, s_, d_, w0[z], r0[z]))))
+        sizes.append(write(f"0/{x // T}-{y // T}", res[0][z].astype(np.uint8).tobytes(), *refine(cls[z]), nibbles(w0[z]), nibbles(r0[z])))
 print(
     f"niveau 0 : {len(sizes)} tuiles, {sum(sizes) / 1e6:.2f} Mo, {np.mean(sizes) / 1e3:.0f} ko en moyenne, {max(sizes) / 1e3:.0f} au plus"
 )

@@ -3,6 +3,7 @@
 import { TW, TH, SX, SZ } from './config.js';
 
 export const TILE = 256; // côté d'une tuile, en mailles de son niveau
+export const FINE = TILE + 8; // tuile fine, avec 4 mailles de marge
 const STEPS = [1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384]; // quarts de mètre
 
 export const hash = (a, b, c) => {
@@ -86,6 +87,28 @@ function addResidual(h, z, x0, y0, w, n, steps, s, bw) {
       if (v) h[i] += (v & 1 ? -((v + 1) >> 1) : v >> 1) * STEPS[steps[b + ((x0 + x) >> s)]];
     }
   }
+}
+
+// milieux d'une grille de 2M × 2N mailles : une sur quatre vient des parents (p, à partir de at, w par ligne),
+// les autres de b : 0 et 1 désignent une voisine, sinon 2 + milieu
+function refine(c, b, o, p, at, w, M, N) {
+  const plane = (M * N) / 2,
+    get = (k, i) => (i & 1 ? b[o + k * plane + (i >> 1)] >> 4 : b[o + k * plane + (i >> 1)] & 15);
+  for (let j = 0, i = 0; j < N; j++)
+    for (let k = 0; k < M; k++, i++) {
+      const q = at + j * w + k,
+        a = p[q] & 15,
+        e = get(0, i),
+        s = get(1, i),
+        d = get(2, i),
+        east = e > 1 ? e - 2 : e && k < M - 1 ? p[q + 1] & 15 : a,
+        south = s > 1 ? s - 2 : s && j < N - 1 ? p[q + w] & 15 : a,
+        r = 4 * j * M + 2 * k;
+      c[r] = a;
+      c[r + 1] = east;
+      c[r + 2 * M] = south;
+      c[r + 2 * M + 1] = d > 1 ? d - 2 : d ? south : east;
+    }
 }
 
 // altitude en quarts de mètre → demi-flottant en mètres
@@ -178,9 +201,27 @@ export class Field {
     const n = (TW / 64) * Math.ceil(TH / 64);
     this.low = Float32Array.from(new Int16Array(two(n).buffer));
     this.high = Float32Array.from(new Int16Array(two(n).buffer));
+    // carrés pourvus de tuiles fines, un bit par quart (voir pipeline/pack.py)
+    this.there = take(n);
+    this.crags = take(2 * n);
     // tuiles reçues
     this.t1 = new Array(16 * 14).fill(null);
     this.t0 = new Array(32 * 27).fill(null);
+    this.fine = new Map();
+  }
+
+  // cette tuile a-t-elle un fichier ? Niveaux fins : -1 (311 m), -2 (156 m), -3 (78 m), -4 (39 m)
+  exists(l, x, y) {
+    if (offline) return false; // le fichier hors ligne s'arrête à 622 m
+    const w = TW / 64,
+      h = Math.ceil(TH / 64),
+      p = (i, j) => (i < w && j < h ? this.there[j * w + i] : 0),
+      q = (x & 1) + 2 * (y & 1);
+    if (l === -1) return !!(p(2 * x, 2 * y) | p(2 * x + 1, 2 * y) | p(2 * x, 2 * y + 1) | p(2 * x + 1, 2 * y + 1));
+    if (l === -2) return !!p(x, y);
+    if (l === -3) return !!((p(x >> 1, y >> 1) >> (1 + q)) & 1);
+    const i = (y >> 1) * 2 * w + (x >> 1);
+    return !!((this.crags[i >> 1] >> (4 * (i & 1) + q)) & 1);
   }
 
   // Tuile de niveau 1 : relief avec deux mailles de marge (h, à partir de ax, ay), milieux et fleuves (c), eau (w)
@@ -219,24 +260,9 @@ export class Field {
       M = TILE / 2,
       N = n / 2,
       plane = (M * N) / 2,
-      o = TILE * n,
-      at = (k, i) => (i & 1 ? b[o + k * plane + (i >> 1)] >> 4 : b[o + k * plane + (i >> 1)] & 15);
+      o = TILE * n;
     addResidual(h, b, x * TILE, y * TILE, TILE, n, this.steps[0], 5, TW >> 5);
-    for (let j = 0, i = 0; j < N; j++)
-      for (let k = 0; k < M; k++, i++) {
-        const q = ((y & 1) * M + j) * TILE + (x & 1) * M + k,
-          a = p.c[q] & 15,
-          e = at(0, i),
-          s = at(1, i),
-          d = at(2, i),
-          east = e > 1 ? e - 2 : e && k < M - 1 ? p.c[q + 1] & 15 : a,
-          south = s > 1 ? s - 2 : s && j < N - 1 ? p.c[q + TILE] & 15 : a,
-          r = 2 * j * TILE + 2 * k;
-        c[r] = a;
-        c[r + 1] = east;
-        c[r + TILE] = south;
-        c[r + TILE + 1] = d > 1 ? d - 2 : d ? south : east;
-      }
+    refine(c, b, o, p.c, (y & 1) * M * TILE + (x & 1) * M, TILE, M, N);
     for (let i = 0, a = o + 3 * plane, z = a + 4 * plane; i < c.length; i += 2, a++, z++) {
       w[i] = WATER[b[a] & 15];
       w[i + 1] = WATER[b[a] >> 4];
@@ -248,8 +274,70 @@ export class Field {
     return { h, c, w, n };
   }
 
-  // altitude moyenne de la maille (m), avec le meilleur détail reçu
-  height(x, z) {
+  // Tuile fine : relief (h), milieux (c), marge comprise, et cours d'eau. À 311 m elle est autonome, ensuite elle
+  // complète celle qui la contient (voir pipeline/detail.py). Sans fichier (b nul), elle ne fait que l'agrandir.
+  addFine(l, x, y, b) {
+    const S = FINE,
+      c = new Uint8Array(S * S);
+    let h,
+      rivers,
+      o = 0;
+    const level = (w) => {
+      const n = Math.ceil(w / 16);
+      addResidual(h, b.subarray(o + n * n), 0, 0, w, w, b.subarray(o, o + n * n), 4, n);
+      o += n * n + w * w;
+    };
+    if (l === -1) {
+      const n = (S / 8) ** 2;
+      h = new Int16Array(n);
+      for (let i = 0; i < n; i++) h[i] = (b[i] | (b[i + n] << 8)) + (i % (S / 8) ? h[i - 1] : 0);
+      o = 2 * n;
+      for (let w = S / 4; w <= S; w *= 2) {
+        h = up2(h, 0, 0, w / 2, w / 2, w / 2, 0, 0, w, w);
+        level(w);
+      }
+      for (let i = 0; i < c.length; i += 2, o++) {
+        c[i] = b[o] & 15;
+        c[i + 1] = b[o] >> 4;
+      }
+      // cours d'eau : segments (x0, y0, x1, y1, largeur), en mailles de 622 m
+      const v = new DataView(b.buffer, b.byteOffset + o),
+        k = v.getUint16(0, true),
+        seg = [];
+      for (let i = 0, q = 2; i < k; i++) {
+        const m = v.getUint8(q),
+          w = v.getUint8(q + 1) / 64,
+          at = (j) => (j & 1 ? y : x) * 128 + v.getInt16(q + 2 + 2 * j, true) / 64;
+        for (let j = 0; j < 2 * m - 2; j += 2) seg.push(at(j), at(j + 1), at(j + 2), at(j + 3), w);
+        q += 2 + 4 * m;
+      }
+      rivers = new Float32Array(seg);
+    } else {
+      const p = this.fine.get(`${l + 1}/${x >> 1}-${y >> 1}`),
+        X = 4 + (x & 1) * TILE,
+        Y = 4 + (y & 1) * TILE;
+      rivers = p.rivers;
+      h = up2(p.h, 0, 0, S, S, S, X, Y, S, S);
+      if (b) level(S);
+      if (l === -2) refine(c, b, o, p.c, (Y / 2) * S + X / 2, S, S / 2, S / 2);
+      else for (let j = 0, i = 0; j < S; j++) for (let k = 0; k < S; k++, i++) c[i] = p.c[((Y + j) >> 1) * S + ((X + k) >> 1)];
+    }
+    for (let i = 0; i < c.length; i++) if (!c[i] && h[i] > -4) h[i] = -4;
+    const t = { h, c, rivers };
+    this.fine.set(`${l}/${x}-${y}`, t);
+    return t;
+  }
+
+  // altitude moyenne de la maille (m), avec le meilleur détail reçu ; fine : tuiles fines comprises
+  height(x, z, fine) {
+    if (fine)
+      for (let l = -4; l < 0; l++) {
+        const n = 256 * 2 ** l, // côté d'une tuile, en mailles de 622 m
+          a = ((x / SX + 0.5) * TW) / n,
+          b = ((z / SZ + 0.5) * TH) / n,
+          t = this.fine.get(`${l}/${Math.floor(a)}-${Math.floor(b)}`);
+        if (t) return bilinear(t.h, FINE, FINE, (a % 1) * TILE + 3.5, (b % 1) * TILE + 3.5) / 4;
+      }
     const u = Math.min(TW - 1, Math.max(0, (x / SX + 0.5) * TW)),
       v = Math.min(TH - 1, Math.max(0, (z / SZ + 0.5) * TH)),
       t = this.t1[(v >> 9) * 16 + (u >> 9)];

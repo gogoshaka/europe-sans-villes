@@ -2,7 +2,8 @@ import * as T from 'three';
 import { TW, TH, SX, SZ, TEX, PATCH_N, PATCH0, LEVELS, RANGE0, TREE_M } from './config.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import * as G from './glsl.js';
-import { TILE, hash, noiseTexture, toHalf, up2 } from './data.js';
+import { TILE, hash, noiseTexture, offline, toHalf, up2 } from './data.js';
+import { Fine } from './fine.js';
 
 const MAXI = 330000,
   TOP = LEVELS - 1;
@@ -21,6 +22,7 @@ export class Engine {
     this.light = 0;
     this.albDirty = true;
     this.E = 0;
+    this.clear = 1; // hauteur de la caméra au-dessus du sol
     this.trees = false;
     this.cache = new Map();
     this.stamp = new Uint16Array(32 * 27); // tuiles reçues, par carré de 256 mailles
@@ -29,6 +31,8 @@ export class Engine {
     this.selKey = '';
     this.extremes();
     this.textures(half);
+    this.fine = new Fine(this, half ? 64 : 160);
+    this.finest = offline ? 0 : half ? -3 : -4; // niveau de détail le plus fin
     this.uniforms();
     this.passes();
     this.fill();
@@ -126,7 +130,8 @@ export class Engine {
       uSunC: V(1.42, 1.25, 1.02),
       uSkyC: V(0.27, 0.35, 0.47),
       uGndC: V(0.17, 0.15, 0.11),
-      uFog: V(0.62, 0.69, 0.72),
+      uFog: V(0.57, 0.715, 0.79),
+      uAir: v(new T.Vector2(0.36, 0.4)),
       uCam: V(0, 0, 0),
       uMask: v(0xffff),
       uDim: v(0),
@@ -137,6 +142,7 @@ export class Engine {
       uBg0: V(0.905, 0.885, 0.845),
       uBg1: V(0.7, 0.675, 0.625),
       uGrow: v(1),
+      ...this.fine.uniforms(),
     };
   }
 
@@ -156,6 +162,7 @@ export class Engine {
     });
     this.pA = mk(G.ALBEDO_FS);
     this.pL = mk(G.LIGHT_FS, { uFine: { value: 0 } });
+    this.fine.passes();
     this.dummy = new T.Camera();
   }
 
@@ -199,9 +206,12 @@ export class Engine {
   }
 
   // Installe une tuile reçue : données, textures, puis couleurs et lumière de sa zone
-  apply({ l, x, y }, bytes) {
+  apply(tile, bytes) {
     const f = this.field,
-      now = performance.now();
+      now = performance.now(),
+      { l, x, y } = tile;
+    this.dirty = true;
+    if (l < 0) return this.fine.add(tile, bytes);
     if (l) {
       const t = f.add1(x, y, bytes),
         X = x * TILE,
@@ -241,7 +251,6 @@ export class Engine {
     }
     this.mipAt ||= now + 200;
     this.plantAt ||= now + 120;
-    this.dirty = true;
   }
   // zone modifiée, en demi-résolution
   touch(x, y, w, h) {
@@ -399,19 +408,22 @@ export class Engine {
       m = (this.m4 ??= new T.Matrix4()),
       box = (this.box ??= new T.Box3());
     fr.setFromProjectionMatrix(m.multiplyMatrices(this.cam.projectionMatrix, this.cam.matrixWorldInverse));
+    const last = this.u.uPeaks.value ? this.finest : 0;
     const visit = (l, ix, iz) => {
-      const P = this.mm[l];
-      if (ix >= P.w || iz >= P.h) return true;
-      const s = PATCH0 * (1 << l),
+      const k = Math.max(0, -l), // les niveaux fins n'ont pas leurs propres altitudes extrêmes
+        P = this.mm[l + k];
+      if (ix >> k >= P.w || iz >> k >= P.h) return true;
+      const s = PATCH0 * 2 ** l,
         x = -SX / 2 + ix * s,
         z = -SZ / 2 + iz * s,
-        i = iz * P.w + ix;
+        i = (iz >> k) * P.w + (ix >> k);
+      if (z >= SZ / 2) return true;
       box.min.set(x, P.mn[i] * E - 0.02, z);
-      box.max.set(Math.min(x + s, SX / 2), P.mx[i] * E + 0.03 * (1 << l), Math.min(z + s, SZ / 2));
+      box.max.set(Math.min(x + s, SX / 2), P.mx[i] * E + 0.03 * 2 ** l, Math.min(z + s, SZ / 2));
       const d = box.distanceToPoint(c);
-      if (l < TOP && d > RANGE0 * (1 << l)) return false;
+      if (l < TOP && d > RANGE0 * 2 ** l) return false;
       if (!fr.intersectsBox(box)) return true;
-      if (l === 0 || d > RANGE0 * (1 << (l - 1))) {
+      if (l === last || d > RANGE0 * 2 ** (l - 1)) {
         full.push(l, ix, iz);
         return true;
       }
@@ -427,7 +439,7 @@ export class Engine {
     let n = 0;
     for (let i = 0; i < full.length; i += 3) {
       const l = full[i],
-        s = PATCH0 * (1 << l);
+        s = PATCH0 * 2 ** l;
       A.n.array.set([-SX / 2 + full[i + 1] * s, -SZ / 2 + full[i + 2] * s, s / PATCH_N, l], n);
       n += 4;
     }
@@ -436,7 +448,7 @@ export class Engine {
     n = 0;
     for (let i = 0; i < quart.length; i += 5) {
       const l = quart[i],
-        s = PATCH0 * (1 << l);
+        s = PATCH0 * 2 ** l;
       B.n.array.set([-SX / 2 + (quart[i + 1] + quart[i + 3] / 2) * s, -SZ / 2 + (quart[i + 2] + quart[i + 4] / 2) * s, s / PATCH_N, l], n);
       n += 4;
     }
@@ -509,6 +521,24 @@ export class Engine {
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) s += this.stamp[(z * n + j) * 32 + x * n + i] | 0;
     return s;
   }
+  // carrés de terrain à planter : les niveaux fins sont ramenés au niveau 0
+  coarse() {
+    const full = [],
+      quart = [],
+      seen = new Set();
+    const zero = (l, x, z) => {
+      const k = (z >> -l) * 2048 + (x >> -l);
+      if (!seen.has(k)) full.push(0, x >> -l, z >> -l);
+      seen.add(k);
+    };
+    for (let i = 0; i < this.full.length; i += 3)
+      if (this.full[i] < 0) zero(...this.full.slice(i, i + 3));
+      else full.push(...this.full.slice(i, i + 3));
+    for (let i = 0; i < this.quart.length; i += 5)
+      if (this.quart[i] < 0) zero(...this.quart.slice(i, i + 3));
+      else quart.push(...this.quart.slice(i, i + 5));
+    return { full, quart };
+  }
   plant() {
     this.late = false;
     this.plantEnd = performance.now() + 5;
@@ -523,7 +553,7 @@ export class Engine {
         }
       };
     if (this.trees) {
-      const { full, quart } = this,
+      const { full, quart } = this.coarse(),
         c = this.cam.position,
         near = [];
       for (let i = 0; i < full.length; i += 3) {
@@ -557,6 +587,7 @@ export class Engine {
     this.u.uEs.value = shade / 1e5;
     this.u.uBase.value = (5450 * x) / 1e5 + 0.42;
     this.u.uGrow.value = tall;
+    this.u.uPeaks.value = 1 - tall; // relief accentué : la carte générale suffit
     if (this.u.uReal.value !== 1 - tall) {
       this.u.uReal.value = 1 - tall;
       this.albDirty = true;
@@ -570,10 +601,12 @@ export class Engine {
       k = T.MathUtils.smoothstep(el, 6, 40),
       m = T.MathUtils.lerp;
     this.u.uSun.value.set(Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e));
-    this.u.uSunC.value.set(m(1.75, 1.42, k), m(1.18, 1.25, k), m(0.7, 1.02, k));
+    this.u.uSunC.value.set(m(1.82, 1.46, k), m(1.62, 1.31, k), m(1.28, 1.12, k));
+    this.el = el;
     if (az !== this.az) {
       this.az = az;
       this.light = 0;
+      this.fine.relight();
       this.tSun = performance.now();
     }
     this.dirty = true;
@@ -645,13 +678,14 @@ export class Engine {
       this.pass(this.pA, this.rtA);
       this.albDirty = false;
     }
+    const more = this.fine.tick(now);
     if (this.u.uLm.value < 1 || this.relight.length) this.bake(now);
     if (this.mipAt && now > this.mipAt) {
       this.remip(this.rtA);
       if (this.light > 1) this.remip(this.rtL[1]);
       this.mipAt = 0;
     }
-    c.near = Math.max(0.02, (c.position.y - 5600 * this.u.uE.value) * 0.45);
+    c.near = Math.max(0.45 * (c.position.y - 5700 * this.u.uE.value), Math.min(0.02, 0.4 * this.clear), 0.003);
     c.far = c.position.length() + 420;
     c.updateProjectionMatrix();
     this.u.uCam.value.copy(c.position);
@@ -663,6 +697,6 @@ export class Engine {
     this.r.setRenderTarget(null);
     this.r.clear();
     this.r.render(this.scene, c);
-    this.dirty = this.u.uLm.value < 1 || !!(this.relight.length || this.mipAt || this.plantAt);
+    this.dirty = more || this.u.uLm.value < 1 || !!(this.relight.length || this.mipAt || this.plantAt);
   }
 }

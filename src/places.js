@@ -80,19 +80,47 @@ export const PLACES = [
   ['Triglav', 13.837, 46.378, 18, 'p', 2864],
   ['Narodnaïa', 60.12, 65.035, 40, 'p', 1895],
   ['Ararat', 44.3, 39.702, 40, 'p', 5137],
+  ['Cervin', 7.659, 45.976, 8, 'p', 4478],
+  ['Mont Rose', 7.867, 45.937, 8, 'p', 4634],
+  ['Jungfrau', 7.963, 46.537, 8, 'p', 4158],
+  ['Finsteraarhorn', 8.126, 46.537, 8, 'p', 4274],
+  ['Eiger', 8.005, 46.578, 3, 'p', 3967],
+  ['Barre des Écrins', 6.36, 44.922, 8, 'p', 4102],
+  ['Grand Paradis', 7.267, 45.518, 8, 'p', 4061],
+  ['Bernina', 9.908, 46.382, 8, 'p', 4049],
+  ['Ortles', 10.545, 46.509, 8, 'p', 3905],
+  ['Marmolada', 11.851, 46.434, 8, 'p', 3343],
+  ['Zugspitze', 10.985, 47.421, 8, 'p', 2962],
+  ['Vignemale', -0.147, 42.774, 8, 'p', 3298],
+  ['Mont Perdu', 0.035, 42.676, 8, 'p', 3355],
+  ['Ouchba', 42.658, 43.126, 8, 'p', 4710],
+  ['Dykh-Taou', 43.132, 43.053, 8, 'p', 5205],
+  ['Eyjafjallajökull', -19.613, 63.62, 8, 'p', 1651],
+  ['Mont Ossa', 22.687, 39.797, 8, 'p', 1978],
+  ['Rysy', 20.088, 49.179, 4, 'p', 2501],
+  ['Glacier d’Aletsch', 8.04, 46.47, 3, 'm'],
+  ['Mýrdalsjökull', -19.05, 63.66, 8, 'm'],
+  ['Jostedalsbreen', 7.0, 61.69, 8, 'm'],
+  ['Lac Léman', 6.55, 46.45, 12, 's'],
+  ['Lac Majeur', 8.62, 45.93, 8, 's'],
+  ['Lac de Constance', 9.42, 47.6, 12, 's'],
+  ['Lac de Brienz', 7.97, 46.73, 3, 's'],
+  ['Lac de Garde', 10.68, 45.62, 10, 's'],
+  ['Sognefjord', 6.3, 61.13, 10, 's'],
+  ['Geirangerfjord', 7.12, 62.11, 3, 's'],
 ];
 
 export const LEGEND = [
-  ['Forêts de conifères', '#33664a', [1, 4]],
-  ['Forêts de feuillus', '#5f9240', [2, 5]],
-  ['Forêts mixtes', '#457d40', [3, 6]],
-  ['Prairies, steppes, toundra', '#a2c465', [7]],
-  ['Landes et maquis', '#a09c58', [8]],
-  ['Cultures', '#d6cc88', [9]],
-  ['Marais et tourbières', '#67a98f', [10]],
-  ['Roche et sols nus', '#aca194', [11]],
-  ['Glaciers et neiges', '#f6fafd', [12]],
-  ['Lacs et rivières', '#2f77a5', [13]],
+  ['Forêts de conifères', '#3f5a42', [1, 4]],
+  ['Forêts de feuillus', '#66804b', [2, 5]],
+  ['Forêts mixtes', '#537051', [3, 6]],
+  ['Prairies, steppes, toundra', '#99a068', [7]],
+  ['Landes et maquis', '#968c5b', [8]],
+  ['Cultures', '#bfbd78', [9]],
+  ['Marais et tourbières', '#7fa083', [10]],
+  ['Roche et sols nus', '#b5a998', [11]],
+  ['Glaciers et neiges', '#f0f4f7', [12]],
+  ['Lacs et rivières', '#3b6a80', [13]],
 ];
 // nom de chaque classe au survol
 export const CLASS_NAME = [
@@ -113,7 +141,7 @@ export const CLASS_NAME = [
 ];
 
 // vues : lon, lat, distance, inclinaison, azimut
-// en relief réel (de plus près et plus bas, pour voir les montagnes se dresser), puis en relief accentué
+// en relief réel (de près et presque à l'horizontale, pour voir les montagnes se dresser), puis en relief accentué
 export const VIEWS = {
   Europe: null,
   France: [
@@ -121,31 +149,31 @@ export const VIEWS = {
     [2.9, 46.6, 19, 47, -6],
   ],
   Alpes: [
-    [7.6, 45.95, 3.4, 71, -28],
+    [8.05, 46.5, 0.7, 76, 170],
     [9.0, 46.1, 9.5, 57, -16],
   ],
   Pyrénées: [
-    [0.6, 42.6, 2.8, 71, 14],
+    [0.64, 42.65, 0.7, 76, 140],
     [0.4, 42.5, 6.6, 58, 14],
   ],
   Carpates: [
-    [24.6, 45.6, 3.6, 70, 10],
+    [20.12, 49.18, 0.42, 78, 170],
     [23.6, 46.9, 12.5, 54, 10],
   ],
   Scandinavie: [
-    [8.0, 61.5, 5, 66, -40],
+    [7.0, 62.2, 0.7, 76, 140],
     [15.5, 63.6, 25, 52, -22],
   ],
   Islande: [
-    [-18.4, 64.6, 5, 62, 12],
+    [-18.9, 63.75, 0.8, 76, 20],
     [-18.7, 64.75, 9, 54, 12],
   ],
   Grèce: [
-    [22.4, 39.0, 5, 64, 8],
+    [22.35, 40.05, 0.6, 77, 70],
     [22.9, 38.9, 10.5, 54, 8],
   ],
   Caucase: [
-    [43.2, 43.0, 3.6, 71, -14],
+    [42.5, 43.3, 0.7, 77, 160],
     [43.2, 42.9, 11, 60, -14],
   ],
 };
