@@ -1,8 +1,9 @@
 import { MOUSE, Vector3 } from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import { SX, SZ, lonLatToScene, sceneToLonLat } from './config.js';
-import { loadAll, layer } from './data.js';
+import { Field, read, offline } from './data.js';
 import { Engine } from './engine.js';
+import { Loader } from './loader.js';
 import { PLACES, LEGEND, CLASS_NAME, VIEWS } from './places.js';
 import NAMES from './names.json';
 import STATS from './stats.json';
@@ -28,16 +29,21 @@ const fail = (t, x) => {
 };
 
 async function start() {
-  if (!document.createElement('canvas').getContext('webgl2'))
+  const gl = document.createElement('canvas').getContext('webgl2');
+  if (!gl || !(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')))
     return fail('Affichage 3D indisponible', 'Cette carte a besoin de WebGL 2. Activez l’accélération graphique ou essayez un autre navigateur.');
-  const data = await loadAll((p, t) => {
-    $('#bar').style.transform = `scaleX(${0.7 + 0.3 * p})`;
-    if (t) $('#load span').textContent = t;
-  });
-  const reg = await layer('reg');
-  const touch = matchMedia('(pointer: coarse)').matches;
-  const e = new Engine(cv, data, { half: touch || navigator.deviceMemory < 4 });
-  data.h16 = data.wat = data.clim = null;
+  if (!offline && location.protocol === 'file:')
+    return fail('Page incomplète', 'Cette page a besoin du site pour charger ses données. Hors ligne, ouvrez plutôt offline.html.');
+  const bar = $('#bar').style;
+  let got = 0;
+  const bytes = await read('overview', (n) => (bar.transform = `scaleX(${(got += n) / OVERVIEW_SIZE})`)).catch(() => null);
+  if (!bytes) return fail('La carte n’a pas pu se charger', 'Vérifiez la connexion, puis rechargez la page.');
+  bar.transform = 'none';
+  await new Promise((r) => setTimeout(r));
+  const half = matchMedia('(pointer: coarse)').matches || navigator.deviceMemory < 4 || gl.getParameter(gl.MAX_TEXTURE_SIZE) < 8192,
+    field = new Field(bytes),
+    e = new Engine(cv, field, half),
+    loader = new Loader(e, half);
   const cam = e.cam,
     ctl = new MapControls(cam, cv);
   Object.assign(ctl, {
@@ -78,11 +84,17 @@ async function start() {
     dim = 0,
     dimTo = 0,
     labels = false,
-    offs = 0;
+    offs = 0,
+    wish = [], // tuiles utiles à la vue, ou à l'arrivée d'un vol
+    wishAt = 0,
+    stirred = true,
+    hold = false,
+    calmSince = 0,
+    said = '';
   const auto = (d) => 30 * Math.pow(Math.min(1.12, d / 76), 0.52);
   const wake = () => {
     awake = performance.now();
-    e.dirty = true;
+    e.dirty = stirred = true;
   };
   const wide = () => W >= 820 && !panel.classList.contains('shut');
 
@@ -159,14 +171,23 @@ async function start() {
       d = o.length();
     return { t: ctl.target.clone(), d, pol: Math.acos(o.y / d), az: Math.atan2(o.x, o.z) };
   };
-  const put = (p) => {
-    ctl.target.copy(p.t);
-    cam.position
+  const aim = (c, p) => {
+    c.position
       .set(Math.sin(p.pol) * Math.sin(p.az), Math.cos(p.pol), Math.sin(p.pol) * Math.cos(p.az))
       .multiplyScalar(p.d)
       .add(p.t);
-    cam.lookAt(p.t);
+    c.lookAt(p.t);
+    c.updateMatrixWorld();
   };
+  const put = (p) => {
+    ctl.target.copy(p.t);
+    aim(cam, p);
+  };
+  // demande le détail utile à une caméra, pour une image de px pixels de haut
+  function want(c, focus, px = H * Math.min(2, devicePixelRatio || 1)) {
+    wish = loader.wanted(c, px, focus, (auto(c.position.distanceTo(focus)) * gain) / 1e5);
+    loader.request(wish);
+  }
   function glide(b, ms) {
     hideTip();
     if (calm.matches || !ms) {
@@ -178,6 +199,9 @@ async function start() {
       da -= Math.round(da / (2 * Math.PI)) * 2 * Math.PI;
       b.az = a.az + da;
       fly = { a, b, t0: performance.now(), ms, hop: Math.min(1.1, (a.t.distanceTo(b.t) / Math.max(a.d, b.d)) * 0.55) };
+      const c = cam.clone();
+      aim(c, b);
+      want(c, b.t); // le détail de l'arrivée se charge pendant le vol
     }
     wake();
   }
@@ -206,7 +230,7 @@ async function start() {
     if (ray.y > -0.01) return null;
     const E = e.u.uE.value,
       top = 5600 * E,
-      h = (t) => Math.max(0, e.height(o.x + ray.x * t, o.z + ray.z * t)) * E;
+      h = (t) => Math.max(0, field.height(o.x + ray.x * t, o.z + ray.z * t)) * E;
     let t = Math.max(0, (o.y - top) / -ray.y),
       end = o.y / -ray.y,
       n = 90,
@@ -240,10 +264,10 @@ async function start() {
   function showTip() {
     const p = ptr && !drag && !fly && pick(ptr[0], ptr[1]);
     if (!p) return hideTip();
-    const c = e.classAt(p[0], p[1]),
+    const c = field.classAt(p[0], p[1], true),
       k = c & 15,
-      m = Math.round(e.height(p[0], p[1]) / 5) * 5,
-      r = reg[Math.min(429, ((p[1] / SZ + 0.5) * 430) | 0) * 512 + Math.min(511, ((p[0] / SX + 0.5) * 512) | 0)];
+      m = Math.round(field.height(p[0], p[1]) / 5) * 5,
+      r = field.names[Math.min(429, ((p[1] / SZ + 0.5) * 430) | 0) * 512 + Math.min(511, ((p[0] / SX + 0.5) * 512) | 0)];
     tip.firstChild.textContent = NAMES[r] || (k ? 'Terre' : 'Mer');
     const fond = -m - (NAMES[r] === 'Mer Caspienne' ? 28 : 0),
       f5 = Math.round(fond / 5) * 5;
@@ -264,8 +288,12 @@ async function start() {
     ptr = null;
     hideTip();
   });
-  cv.addEventListener('pointerdown', (v) => {
+  const land = () => {
+    if (fly) wake();
     fly = null;
+  };
+  cv.addEventListener('pointerdown', (v) => {
+    land();
     drag = true;
     hideTip();
     cv.classList.add('grab');
@@ -280,7 +308,7 @@ async function start() {
   cv.addEventListener(
     'wheel',
     () => {
-      fly = null;
+      land();
       hideTip();
       mark('');
     },
@@ -372,9 +400,18 @@ async function start() {
     else put(a);
   };
   $('#fold').onclick = () => fold(!panel.classList.contains('shut'));
-  $('#save').onclick = () => {
-    const w = Math.min(e.maxTex, Math.max(3840, W * 2)),
-      k = w / W;
+  $('#save').onclick = async () => {
+    const b = $('#save'),
+      w = Math.min(e.maxTex, Math.max(3840, W * 2)),
+      k = w / W,
+      c = cam.clone(),
+      t0 = performance.now();
+    b.disabled = hold = true;
+    b.textContent = 'Préparation…';
+    c.clearViewOffset();
+    c.updateMatrixWorld();
+    want(c, ctl.target, H * k); // l'image est plus grande que l'écran : il lui faut parfois plus de détail
+    while ((loader.missing(wish) || e.dirty) && !loader.fails && performance.now() - t0 < 20000) await new Promise((r) => setTimeout(r, 50));
     cam.clearViewOffset();
     e.r.setPixelRatio(1);
     e.r.setSize(w, Math.round(H * k), false);
@@ -387,6 +424,8 @@ async function start() {
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     }, 'image/png');
     resize();
+    b.disabled = hold = false;
+    b.textContent = 'Enregistrer l’image';
   };
 
   // --- noms
@@ -399,7 +438,7 @@ async function start() {
       }
       const [x, z] = lonLatToScene(lo, la);
       lab.append(t);
-      return { t, x, z, far, k, m: Math.max(0, e.height(x, z)), w: 0, h: 0 };
+      return { t, x, z, far, k, w: 0, h: 0 };
     });
   const v3 = new Vector3();
   function place() {
@@ -410,7 +449,7 @@ async function start() {
         g.w = g.t.offsetWidth + 8;
         g.h = g.t.offsetHeight + 4;
       }
-      v3.set(g.x, g.m * e.u.uE.value, g.z).project(cam);
+      v3.set(g.x, Math.max(0, field.height(g.x, g.z)) * e.u.uE.value, g.z).project(cam);
       const x = (v3.x * 0.5 + 0.5) * W,
         y = (0.5 - v3.y * 0.5) * H - (g.k === 'p' ? 12 : 0);
       const bx = [x - g.w / 2, y - g.h / 2, x + g.w / 2, y + g.h / 2],
@@ -483,7 +522,7 @@ async function start() {
       txt = $('#relv').textContent = s;
       rel.setAttribute('aria-valuetext', s);
     }
-    const fl = Math.max(0, e.height(cam.position.x, cam.position.z)) * e.u.uE.value + 0.22;
+    const fl = Math.max(0, field.height(cam.position.x, cam.position.z)) * e.u.uE.value + 0.22;
     if (cam.position.y < fl) {
       cam.position.y = fl;
       wake();
@@ -497,12 +536,25 @@ async function start() {
         slow = 18;
       }
     }
-    const want = moving ? q : 1;
-    if (want !== qNow) {
-      qNow = want;
+    const scale = moving ? q : 1;
+    if (scale !== qNow) {
+      qNow = scale;
       const k = awake;
       resize();
       awake = k;
+    }
+    // détail de la zone regardée
+    if (loader.install()) e.dirty = true;
+    if (stirred && !fly && !hold && t - wishAt > 120) {
+      wishAt = t;
+      stirred = false;
+      want(cam, ctl.target);
+    } else if (loader.fails && !loader.busy && performance.now() >= loader.retry) loader.request(wish);
+    if (!loader.missing(wish)) calmSince = t;
+    const word = t - calmSince < 600 ? '' : loader.fails > 1 ? 'Détail indisponible pour le moment' : 'Chargement du détail…';
+    if (word !== said) {
+      said = $('#net').textContent = word;
+      $('#net').hidden = !word;
     }
     if (e.dirty) {
       e.render();
@@ -514,6 +566,10 @@ async function start() {
     $('#fold').textContent = 'Légende';
     $('#fold').setAttribute('aria-expanded', 'false');
   }
+  addEventListener('online', () => {
+    loader.retry = 0;
+    stirred = true;
+  });
   addEventListener('resize', () => {
     const eu = $('#views [aria-pressed=true]')?.textContent === 'Europe';
     resize();
@@ -536,11 +592,13 @@ async function start() {
   }, 60);
   const at = (lo, la) => {
     const [x, z] = lonLatToScene(lo, la),
-      v = new Vector3(x, Math.max(0, e.height(x, z)) * e.u.uE.value, z).project(cam);
+      v = new Vector3(x, Math.max(0, field.height(x, z)) * e.u.uE.value, z).project(cam);
     return [(v.x * 0.5 + 0.5) * W, (0.5 - v.y * 0.5) * H];
   };
   window.carte = {
     e,
+    field,
+    loader,
     go,
     put,
     pose,
@@ -548,7 +606,7 @@ async function start() {
     ctl,
     at,
     get ready() {
-      return rise === 1 && !fly && e.u.uLm.value >= 1 && !e.dirty;
+      return rise === 1 && !fly && !stirred && !loader.missing(wish) && e.u.uLm.value >= 1 && !e.dirty;
     },
   };
 }

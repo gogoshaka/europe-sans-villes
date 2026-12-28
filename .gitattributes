@@ -1,2 +1,4 @@
 index.html -diff linguist-generated
-layers/*.bin binary
+offline.html -diff linguist-generated
+tiles/**/*.bin binary
+tiles/*.bin binary

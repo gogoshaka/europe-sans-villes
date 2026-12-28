@@ -2,26 +2,19 @@ import * as T from 'three';
 import { TW, TH, SX, SZ, TEX, PATCH_N, PATCH0, LEVELS, RANGE0, TREE_M } from './config.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import * as G from './glsl.js';
-import { noiseTexture } from './data.js';
+import { TILE, hash, noiseTexture, toHalf, up2 } from './data.js';
 
 const MAXI = 330000,
   TOP = LEVELS - 1;
-const hash = (a, b, c) => {
-  let h = (a * 374761393 + b * 668265263 + c * 1274126177) | 0;
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-};
-
 export class Engine {
-  constructor(canvas, data, opt = {}) {
+  constructor(canvas, field, half) {
     const r = (this.r = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false }));
     r.outputColorSpace = T.LinearSRGBColorSpace;
     r.autoClear = false;
     r.info.autoReset = false;
+    this.gl = r.getContext();
     this.maxTex = r.capabilities.maxTextureSize;
-    this.data = data;
-    this.base = data.base;
-    this.cls = data.cls;
+    this.field = field;
     this.scene = new T.Scene();
     this.cam = new T.PerspectiveCamera(30, 1, 0.05, 600);
     this.dirty = true;
@@ -30,32 +23,21 @@ export class Engine {
     this.E = 0;
     this.trees = true;
     this.cache = new Map();
+    this.stamp = new Uint16Array(32 * 27); // tuiles reçues, par carré de 256 mailles
+    this.relight = []; // zones dont l'éclairage fin est à refaire
+    this.mipAt = this.plantAt = 0;
     this.selKey = '';
-    this.pyramid();
-    this.textures(opt.half || this.maxTex < TW);
+    this.extremes();
+    this.textures(half);
     this.uniforms();
     this.passes();
+    this.fill();
     this.meshes();
   }
 
-  // min / max d'altitude par tuile, pour l'élagage
-  pyramid() {
-    const W = TW / 2,
-      H = TH / 2,
-      S = PATCH_N / 2;
-    this.mm = [];
-    let w = Math.ceil(TW / PATCH_N),
-      h = Math.ceil(TH / PATCH_N),
-      mn = new Float32Array(w * h).fill(1e9),
-      mx = new Float32Array(w * h).fill(-1e9);
-    for (let y = 0; y < H; y++)
-      for (let x = 0, k = ((y / S) | 0) * w; x < W; x++) {
-        const v = this.base[y * W + x] / 4,
-          i = k + ((x / S) | 0);
-        if (v < mn[i]) mn[i] = v;
-        if (v > mx[i]) mx[i] = v;
-      }
-    this.mm.push({ w, h, mn, mx });
+  // altitudes extrêmes par carré de terrain, à chaque niveau, pour l'élagage
+  extremes() {
+    this.mm = [{ w: TW / PATCH_N, h: Math.ceil(TH / PATCH_N), mn: this.field.low, mx: this.field.high }];
     for (let l = 1; l < LEVELS; l++) {
       const p = this.mm[l - 1],
         W2 = Math.ceil(p.w / 2),
@@ -74,89 +56,64 @@ export class Engine {
   }
 
   textures(half) {
-    const { h16, cls, wat, clim } = this.data,
-      aniso = Math.min(8, this.r.capabilities.getMaxAnisotropy());
-    let w = TW,
-      h = TH,
-      H = h16,
-      C = cls,
-      W = wat;
-    if (half) {
-      w /= 2;
-      h /= 2;
-      C = new Uint8Array(w * h);
-      W = new Uint8Array(w * h);
-      H = new Uint16Array(w * h);
-      for (let y = 0; y < h; y++)
-        for (let x = 0; x < w; x++) {
-          const i = y * w + x,
-            j = 2 * y * TW + 2 * x;
-          C[i] = cls[j];
-          W[i] = (wat[j] + wat[j + 1] + wat[j + TW] + wat[j + TW + 1]) >> 2;
-          H[i] = T.DataUtils.toHalfFloat(this.base[i] / 4);
-        }
-    }
-    this.uFull = half ? 2 : 1;
-    const tex = (d, fmt, type, o = {}) => {
-      const t = new T.DataTexture(d, o.w || w, o.h || h, fmt, type);
-      Object.assign(
-        t,
-        {
-          magFilter: T.LinearFilter,
-          minFilter: T.LinearMipmapLinearFilter,
+    const f = this.field,
+      aniso = Math.min(8, this.r.capabilities.getMaxAnisotropy()),
+      k = (this.k = half ? 2 : 1), // mailles par texel
+      linear = { magFilter: T.LinearFilter, minFilter: T.LinearFilter },
+      nearest = { magFilter: T.NearestFilter, minFilter: T.NearestFilter },
+      tex = (d, w, h, fmt, type, o) => {
+        const t = new T.DataTexture(d, w, h, fmt, type);
+        Object.assign(t, { unpackAlignment: 1, needsUpdate: true }, o);
+        return t;
+      },
+      rt = (w, h, format, o) =>
+        new T.WebGLRenderTarget(w, h, {
+          format,
+          type: T.UnsignedByteType,
+          depthBuffer: false,
           generateMipmaps: true,
-          unpackAlignment: 1,
-          wrapS: T.ClampToEdgeWrapping,
-          wrapT: T.ClampToEdgeWrapping,
-        },
-        o.p,
-      );
-      t.needsUpdate = true;
-      return t;
+          minFilter: T.LinearMipmapLinearFilter,
+          magFilter: T.LinearFilter,
+          ...o,
+        });
+    const W = TW >> 2,
+      H = TH >> 2;
+    // aperçu
+    this.src = {
+      H: tex(toHalf(f.h2), W, H, T.RedFormat, T.HalfFloatType, nearest),
+      W: tex(f.water, W, H, T.RedFormat, T.UnsignedByteType, linear),
+      C: tex(f.mix, W, H, T.RGIntegerFormat, T.UnsignedByteType, { ...nearest, internalFormat: 'RG8UI' }),
     };
-    const drop = (t) => {
-      t.onUpdate = () => {
-        t.image.data = null;
-        t.onUpdate = null;
-      };
-      return t;
-    };
-    this.tH = drop(tex(H, T.RedFormat, T.HalfFloatType));
-    this.data = null;
-    this.tW = drop(tex(W, T.RedFormat, T.UnsignedByteType, { p: { anisotropy: aniso } }));
-    this.tC = tex(C, T.RedIntegerFormat, T.UnsignedByteType, {
-      p: { magFilter: T.NearestFilter, minFilter: T.NearestFilter, generateMipmaps: false, internalFormat: 'R8UI' },
+    this.tClim = tex(f.clim, 256, 215, T.RGBAFormat, T.UnsignedByteType, linear);
+    this.tNoise = tex(noiseTexture(1024), 1024, 1024, T.RGBAFormat, T.UnsignedByteType, {
+      wrapS: T.RepeatWrapping,
+      wrapT: T.RepeatWrapping,
+      magFilter: T.LinearFilter,
+      minFilter: T.LinearMipmapLinearFilter,
+      generateMipmaps: true,
+      anisotropy: 4,
     });
-    this.tL = tex(clim, T.RGBAFormat, T.UnsignedByteType, { w: 256, h: 215, p: { generateMipmaps: false, minFilter: T.LinearFilter } });
-    this.tN = tex(noiseTexture(1024), T.RGBAFormat, T.UnsignedByteType, {
-      w: 1024,
-      h: 1024,
-      p: { wrapS: T.RepeatWrapping, wrapT: T.RepeatWrapping, anisotropy: 4 },
-    });
-    const rt = (W, H, fmt, p) =>
-      new T.WebGLRenderTarget(W, H, {
-        format: fmt,
-        type: T.UnsignedByteType,
-        depthBuffer: false,
-        generateMipmaps: true,
-        minFilter: T.LinearMipmapLinearFilter,
-        magFilter: T.LinearFilter,
-        ...p,
-      });
+    this.tHas = tex(new Uint8Array(16 * 14), 16, 14, T.RedIntegerFormat, T.UnsignedByteType, { ...nearest, internalFormat: 'R8UI' });
+    // carte complète : remplie depuis l'aperçu, puis précisée tuile par tuile
+    this.rtH = rt(TW / k, TH / k, T.RedFormat, { type: T.HalfFloatType });
+    this.rtW = rt(TW / k, TH / k, T.RedFormat, { anisotropy: aniso });
+    this.rtC = rt(TW / k, TH / k, T.RedIntegerFormat, { ...nearest, internalFormat: 'R8UI', generateMipmaps: false });
+    // couleurs et lumière précalculées
     this.rtA = rt(TW / 2, TH / 2, T.RGBAFormat, { anisotropy: aniso });
-    const hf = this.r.extensions.has('EXT_color_buffer_float') || this.r.extensions.has('EXT_color_buffer_half_float');
-    this.rtL = [8, 2].map((k) => rt(TW / k, TH / k, hf ? T.RGFormat : T.RGBAFormat, { type: hf ? T.HalfFloatType : T.UnsignedByteType }));
+    this.rtL = [8, 2].map((n) => rt(TW / n, TH / n, T.RGFormat, { type: T.HalfFloatType }));
   }
 
   uniforms() {
     const v = (x) => ({ value: x }),
       V = (x, y, z) => v(new T.Vector3(x, y, z));
     this.u = {
-      uH: v(this.tH),
-      uW: v(this.tW),
-      uC: v(this.tC),
-      uClim: v(this.tL),
-      uNoise: v(this.tN),
+      uH: v(this.rtH.texture),
+      uW: v(this.rtW.texture),
+      uC: v(this.rtC.texture),
+      uMix: v(this.src.C),
+      uHas: v(this.tHas),
+      uClim: v(this.tClim),
+      uNoise: v(this.tNoise),
       uAlb: v(this.rtA.texture),
       uLight: v(this.rtL[0].texture),
       uLight2: v(this.rtL[1].texture),
@@ -172,7 +129,7 @@ export class Engine {
       uMask: v(0xffff),
       uDim: v(0),
       uShow: v(1),
-      uFull: v(this.uFull),
+      uFull: v(this.k),
       uOut: v(0),
       uBase: v(1),
       uBg0: V(0.905, 0.885, 0.845),
@@ -188,16 +145,106 @@ export class Engine {
   passes() {
     const g = new T.BufferGeometry();
     g.setAttribute('position', new T.BufferAttribute(new Float32Array(9), 3));
-    const mk = (fs) => {
+    const mk = (this.quad = (fs, extra) => {
       const s = new T.Scene(),
-        m = new T.Mesh(g, this.mat(G.QUAD_VS, fs, { uFine: { value: 0 } }, { depthTest: false, depthWrite: false }));
+        m = new T.Mesh(g, this.mat(G.QUAD_VS, fs, extra, { depthTest: false, depthWrite: false }));
       m.frustumCulled = false;
       s.add(m);
       return { s, m };
-    };
+    });
     this.pA = mk(G.ALBEDO_FS);
-    this.pL = mk(G.LIGHT_FS);
+    this.pL = mk(G.LIGHT_FS, { uFine: { value: 0 } });
     this.dummy = new T.Camera();
+  }
+
+  // Remplit la carte complète en agrandissant l'aperçu
+  fill() {
+    const { H, W, C } = this.src,
+      f = this.field,
+      up = (rt, fs, src) => {
+        const p = this.quad(fs, { uS: { value: src }, uS2: { value: W }, uK: { value: 4 / this.k } });
+        this.pass(p, rt);
+        rt.texture.generateMipmaps = false;
+        p.m.material.dispose();
+      };
+    up(this.rtH, G.FILL_H_FS, H);
+    up(this.rtC, G.FILL_C_FS, C);
+    up(this.rtW, G.FILL_W_FS, W);
+    // l'aperçu exact remplace le niveau de réduction correspondant
+    const l = this.k === 1 ? 2 : 1;
+    this.put(this.rtH, l, 0, 0, TW >> 2, TH >> 2, H.image.data);
+    this.put(this.rtW, l, 0, 0, TW >> 2, TH >> 2, f.water);
+    H.dispose();
+    W.dispose();
+    this.src = null;
+  }
+
+  raw(rt) {
+    return this.r.properties.get(rt.texture).__webglTexture;
+  }
+  put(rt, level, x, y, w, h, data) {
+    const g = this.gl,
+      s = this.r.state;
+    s.bindTexture(g.TEXTURE_2D, this.raw(rt));
+    s.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, false);
+    s.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    s.pixelStorei(g.UNPACK_ALIGNMENT, 1);
+    g.texSubImage2D(g.TEXTURE_2D, level, x, y, w, h, rt === this.rtC ? g.RED_INTEGER : g.RED, rt === this.rtH ? g.HALF_FLOAT : g.UNSIGNED_BYTE, data);
+  }
+  remip(rt) {
+    this.r.state.bindTexture(this.gl.TEXTURE_2D, this.raw(rt));
+    this.gl.generateMipmap(this.gl.TEXTURE_2D);
+  }
+
+  // Installe une tuile reçue : données, textures, puis couleurs et lumière de sa zone
+  apply({ l, x, y }, bytes) {
+    const f = this.field,
+      now = performance.now();
+    if (l) {
+      const t = f.add1(x, y, bytes),
+        X = x * TILE,
+        Y = y * TILE,
+        n = t.n,
+        h = new Int16Array(TILE * n);
+      for (let j = 0; j < n; j++) {
+        const o = (Y + j - t.ay) * t.aw + X - t.ax;
+        h.set(t.h.subarray(o, o + TILE), j * TILE);
+      }
+      this.put(this.rtH, 2 - this.k, X, Y, TILE, n, toHalf(h));
+      this.put(this.rtW, 2 - this.k, X, Y, TILE, n, t.w);
+      if (this.k === 2) this.put(this.rtC, 0, X, Y, TILE, n, t.c);
+      else {
+        const twice = (a) => {
+          const o = new Uint8Array(4 * a.length);
+          for (let j = 0, i = 0; j < 2 * n; j++) for (let k = 0; k < 2 * TILE; k++) o[i++] = a[(j >> 1) * TILE + (k >> 1)];
+          return o;
+        };
+        this.put(this.rtH, 0, 2 * X, 2 * Y, 2 * TILE, 2 * n, toHalf(up2(t.h, t.ax, t.ay, t.aw, TW >> 1, TH >> 1, 2 * X, 2 * Y, 2 * TILE, 2 * n)));
+        this.put(this.rtW, 0, 2 * X, 2 * Y, 2 * TILE, 2 * n, twice(t.w));
+        this.put(this.rtC, 0, 2 * X, 2 * Y, 2 * TILE, 2 * n, twice(t.c));
+      }
+      this.tHas.image.data[y * 16 + x] = 1;
+      this.tHas.needsUpdate = true;
+      for (let k = 0; k < 4; k++) this.stamp[(2 * y + (k >> 1)) * 32 + 2 * x + (k & 1)]++;
+      this.touch(X, Y, TILE, n);
+    } else {
+      const t = f.add0(x, y, bytes),
+        X = x * TILE,
+        Y = y * TILE;
+      this.put(this.rtH, 0, X, Y, TILE, t.n, toHalf(t.h));
+      this.put(this.rtW, 0, X, Y, TILE, t.n, t.w);
+      this.put(this.rtC, 0, X, Y, TILE, t.n, t.c);
+      this.stamp[y * 32 + x]++;
+      this.touch(X / 2, Y / 2, TILE / 2, t.n / 2);
+    }
+    this.mipAt ||= now + 200;
+    this.plantAt ||= now + 120;
+    this.dirty = true;
+  }
+  // zone modifiée, en demi-résolution
+  touch(x, y, w, h) {
+    this.pass(this.pA, this.rtA, [x, y, w, h]);
+    this.relight.push([x - 16, y - 16, w + 32, h + 32]);
   }
 
   meshes() {
@@ -337,27 +384,7 @@ export class Engine {
     return g;
   }
 
-  height(x, z) {
-    // altitude réelle (m)
-    const W = TW / 2,
-      H = TH / 2,
-      u = Math.min(W - 1.001, Math.max(0, (x / SX + 0.5) * W - 0.5)),
-      v = Math.min(H - 1.001, Math.max(0, (z / SZ + 0.5) * H - 0.5));
-    const i = u | 0,
-      j = v | 0,
-      a = u - i,
-      b = v - j,
-      o = j * W + i,
-      d = this.base;
-    return ((d[o] * (1 - a) + d[o + 1] * a) * (1 - b) + (d[o + W] * (1 - a) + d[o + W + 1] * a) * b) / 4;
-  }
-  classAt(x, z) {
-    const i = Math.floor((x / SX + 0.5) * TW),
-      j = Math.floor((z / SZ + 0.5) * TH);
-    return i < 0 || j < 0 || i >= TW || j >= TH ? -1 : this.cls[j * TW + i];
-  }
-
-  // --- sélection des tuiles (niveau de détail continu)
+  // --- sélection des carrés de terrain (niveau de détail continu)
   select() {
     const c = this.cam.position,
       E = this.u.uE.value,
@@ -417,12 +444,18 @@ export class Engine {
 
   // --- arbres : semis déterministe, emboîté d'un niveau à l'autre
   nodeTrees(l, ix, iz) {
-    const k = l * 4194304 + iz * 2048 + ix;
-    let q = this.cache.get(k);
-    if (q) return q;
+    const k = l * 4194304 + iz * 2048 + ix,
+      ver = this.version(l, ix, iz),
+      old = this.cache.get(k);
+    if (old?.ver === ver) return old.q;
+    if (old && performance.now() > this.plantEnd) {
+      this.late = true; // des données plus fines sont arrivées : à refaire à l'image suivante
+      return old.q;
+    }
     const M = TREE_M,
-      h = M / 2;
-    q = [0, 1, 2, 3].map(() => [[], []]);
+      h = M / 2,
+      f = this.field;
+    let q = [0, 1, 2, 3].map(() => [[], []]);
     for (let j = 0; j < M; j++)
       for (let i = 0; i < M; i++) {
         let a = ix * M + i,
@@ -436,16 +469,16 @@ export class Engine {
         const s = (PATCH0 * (1 << v)) / M,
           x = -SX / 2 + (a + 0.5 + (hash(a, b, v) - 0.5) * 0.95) * s,
           z = -SZ / 2 + (b + 0.5 + (hash(b, a, v + 7) - 0.5) * 0.95) * s;
-        const t = this.classAt(x, z);
+        const t = f.classAt(x, z);
         if (t < 0) continue;
         const c = t & 15;
         if (c < 1 || c > 6 || t >> 4 > 5) continue;
         const e = s * 0.42;
         if (Math.abs(x) > SX / 2 - s * 0.7 || Math.abs(z) > SZ / 2 - s * 0.7) continue;
-        const w = this.classAt(x - e, z) & 15,
-          o = this.classAt(x + e, z) & 15,
-          u = this.classAt(x, z - e) & 15,
-          d = this.classAt(x, z + e) & 15;
+        const w = f.classAt(x - e, z) & 15,
+          o = f.classAt(x + e, z) & 15,
+          u = f.classAt(x, z - e) & 15,
+          d = f.classAt(x, z + e) & 15;
         if ((w ? 1 : 0) + (o ? 1 : 0) + (u ? 1 : 0) + (d ? 1 : 0) < 3) continue; // pas d'arbre dans la mer
         if (w < 7 && o < 7 && u < 7 && d < 7 && hash(a + 3, b + 29, v) < 0.3) continue; // futaie dense : éclaircie invisible
         const r = hash(a + 91, b + 17, v),
@@ -460,10 +493,20 @@ export class Engine {
         this.cache.delete(o);
         if (this.cache.size < 1800) break;
       }
-    this.cache.set(k, q);
+    this.cache.set(k, { ver, q });
     return q;
   }
+  // nombre de tuiles reçues sur ce carré
+  version(l, x, z) {
+    if (l < 3) return this.stamp[(z >> (2 - l)) * 32 + (x >> (2 - l))];
+    const n = 1 << (l - 2);
+    let s = 0;
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) s += this.stamp[(z * n + j) * 32 + x * n + i] | 0;
+    return s;
+  }
   plant() {
+    this.late = false;
+    this.plantEnd = performance.now() + 5;
     const n = [0, 0],
       put = (q) => {
         for (let k = 0; k < 2; k++) {
@@ -493,6 +536,7 @@ export class Engine {
       t.n.needsUpdate = true;
     });
     this.count = (n[0] + n[1]) / 4;
+    this.plantAt = this.late ? 1 : 0;
   }
   setTrees(v) {
     this.trees = v;
@@ -530,37 +574,48 @@ export class Engine {
     this.dirty = true;
   }
 
-  pass(p, rt) {
+  // calcule une texture, en entier ou seulement dans la zone [x, y, largeur, hauteur]
+  pass(p, rt, zone) {
     const r = this.r;
+    rt.scissorTest = !!zone;
+    if (zone) {
+      const x = Math.max(0, zone[0]),
+        y = Math.max(0, zone[1]);
+      rt.scissor.set(x, y, Math.min(rt.width, zone[0] + zone[2]) - x, Math.min(rt.height, zone[1] + zone[3]) - y);
+      rt.texture.generateMipmaps = false;
+    }
     r.setRenderTarget(rt);
     r.render(p.s, this.dummy);
     r.setRenderTarget(null);
+    if (zone) rt.texture.generateMipmaps = true;
   }
 
   // éclairage : version rapide immédiate, puis version fine calculée par bandes et fondue
   bake(now) {
     const u = this.u,
-      f = this.pL.m.material.uniforms.uFine,
+      fine = this.pL.m.material.uniforms.uFine,
+      rt = this.rtL[1],
       B = 12;
     if (this.light === 0) {
-      f.value = 0;
+      fine.value = 0;
       this.pass(this.pL, this.rtL[0]);
       u.uLm.value = 0;
       this.light = 1;
+      this.relight.length = 0;
       return;
     }
+    fine.value = 1;
     if (this.light <= B) {
       if (now - this.tSun < 140) return;
-      const rt = this.rtL[1],
-        h = rt.height / B;
-      f.value = 1;
-      rt.scissorTest = true;
-      rt.scissor.set(0, Math.floor((this.light - 1) * h), rt.width, Math.ceil(h) + 1);
-      rt.texture.generateMipmaps = this.light === B;
-      this.pass(this.pL, rt);
-      if (this.light++ === B) this.tFade = now;
+      const h = rt.height / B;
+      this.pass(this.pL, rt, [0, Math.floor((this.light - 1) * h), rt.width, Math.ceil(h) + 1]);
+      if (this.light++ === B) {
+        this.remip(rt);
+        this.tFade = now;
+      }
       return;
     }
+    for (const z of this.relight.splice(0, 6)) this.pass(this.pL, rt, z);
     if (u.uLm.value < 1) u.uLm.value = Math.min(1, (now - this.tFade) / 260);
   }
 
@@ -579,17 +634,23 @@ export class Engine {
       this.pass(this.pA, this.rtA);
       this.albDirty = false;
     }
-    if (this.u.uLm.value < 1) this.bake(now);
+    if (this.u.uLm.value < 1 || this.relight.length) this.bake(now);
+    if (this.mipAt && now > this.mipAt) {
+      this.remip(this.rtA);
+      if (this.light > 1) this.remip(this.rtL[1]);
+      this.mipAt = 0;
+    }
     c.near = Math.max(0.02, (c.position.y - 5600 * this.u.uE.value) * 0.45);
     c.far = c.position.length() + 420;
     c.updateProjectionMatrix();
     this.u.uCam.value.copy(c.position);
     c.updateMatrixWorld();
     this.select();
+    if (this.plantAt && now > this.plantAt) this.plant();
     this.r.info.reset();
     this.r.setRenderTarget(null);
     this.r.clear();
     this.r.render(this.scene, c);
-    this.dirty = this.u.uLm.value < 1;
+    this.dirty = this.u.uLm.value < 1 || !!(this.relight.length || this.mipAt || this.plantAt);
   }
 }

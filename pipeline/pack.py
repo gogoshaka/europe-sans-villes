@@ -1,74 +1,157 @@
-# Assemble les couches compressées dans layers/*.bin
+# Découpe la carte en fichiers chargés selon la zone regardée (décodeur : src/data.js)
+#   tiles/overview.bin   toute la carte en mailles de 2,5 km, et les tables communes
+#   tiles/1/x-y.bin      256 × 256 mailles de 1,2 km
+#   tiles/0/x-y.bin      256 × 256 mailles de 622 m, complétant la tuile de niveau 1 qui la contient
+import shutil
 import zlib
+
 import numpy as np
+from codec import halve, residual, step_map, up, zigzag
+from grid import H8, PX, TILES, W8, WORK, X0, Y1, to_ll
 from scipy.ndimage import distance_transform_edt, gaussian_filter
-from codec import *
-from grid import *
+
+T = 256
+# niveau : côté des blocs, puis (finesse, pas mini, pas maxi) sur terre et en mer
+QUALITY = {
+    4: (16, (24, 0.5, 16), (8, 2, 48)),
+    3: (16, (20, 0.5, 16), (6, 3, 64)),
+    2: (16, (16, 0.5, 16), (4, 4, 80)),
+    1: (16, (16, 0.5, 16), (4, 5, 80)),
+    0: (32, (12, 0.5, 24), (2.5, 6, 96)),
+}
 
 
-def put(n, a):
-    z = zlib.compress(a.tobytes(), 9)
-    (LAYERS / f"{n}.bin").write_bytes(z)
-    print(f"{n:6s} {len(z) / 1e6:6.3f} Mo", flush=True)
+def nibbles(a):
+    return (a[:, ::2] | (a[:, 1::2] << 4)).astype(np.uint8).tobytes()
+
+
+def two_bytes(a):
+    a = a.astype(np.uint16)
+    return (a & 255).astype(np.uint8).tobytes() + (a >> 8).astype(np.uint8).tobytes()
+
+
+def blocks(a, n=128):
+    "ordre par blocs : les mailles voisines restent proches dans le fichier"
+    return [a[y : y + n, x : x + n] for y in range(0, a.shape[0], n) for x in range(0, a.shape[1], n)]
+
+
+def write(name, *parts):
+    z = zlib.compress(b"".join(parts), 9)
+    path = TILES / f"{name}.bin"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(z)
     return len(z)
 
 
+# --- sources
 h = np.load(WORK / "dem_raw.npy")
 cls = np.load(WORK / "cls.npy")
-m = np.isnan(h)
-if m.any():
-    i = distance_transform_edt(m[:300, -600:], return_distances=False, return_indices=True)
-    s = h[:300, -600:]
-    h[:300, -600:] = s[tuple(i)]
+hole = np.isnan(h)
+if hole.any():
+    h = h[tuple(distance_transform_edt(hole, return_distances=False, return_indices=True))]
 sea = cls == 0
-X = X0 + (np.arange(W8 // 16) + 0.5) * PX * 16
-Y = Y1 - (np.arange(H8 // 16) + 0.5) * PX * 16
-lo, la = to_ll.transform(*np.meshgrid(X, Y))
-up16 = lambda a: np.repeat(np.repeat(a, 16, 0), 16, 1)
-keep = up16(((lo > 43) & (la < 52) & (la > 36)) | ((lo > 35) & (lo < 36.3) & (la < 33.6)))
-h = np.where(sea, np.minimum(h, -1.5), np.where(keep, h, np.maximum(h, 0.5))).astype(np.float32)
+lon, lat = to_ll.transform(*np.meshgrid(X0 + (np.arange(W8 // 16) + 0.5) * PX * 16, Y1 - (np.arange(H8 // 16) + 0.5) * PX * 16))
+below = ((lon > 43) & (lat < 52) & (lat > 36)) | ((lon > 35) & (lon < 36.3) & (lat < 33.6))  # terres sous le niveau de la mer
+below = np.repeat(np.repeat(below, 16, 0), 16, 1)
+h = np.where(sea, np.minimum(h, -1.5), np.where(below, h, np.maximum(h, 0.5))).astype(np.float32)
+
+river = np.load(WORK / "rivers.npy").astype(np.float32) / 255
+river[sea | (cls == 13)] = 0
+s = 255 - np.load(WORK / "landfrac.npy").astype(np.int32)
+k = np.load(WORK / "lakefrac.npy").astype(np.int32)
+s = np.where((s >= 128) | (k == 0), s, 0)
+water = (s - np.where(s > 0, 0, k)).astype(np.float32) / 255  # 1 mer, 0 terre, -1 lac
 
 
-def encode(ka, kas, kb, kbs):
-    a = h.reshape(H8 // 2, 2, W8 // 2, 2).mean((1, 3))
-    sa = sea.reshape(H8 // 2, 2, W8 // 2, 2).mean((1, 3))
-    Ra = relief(a, B)
-    sfa = sa.reshape(H8 // 32, 16, W8 // 32, 16).mean((1, 3))
-    qa = quant(np.where(sfa > 0.98, np.clip(Ra / kas, 1, 48), np.clip(Ra / ka, 0.25, 12)))
-    rec, o, e = enc(np.round(a * U).astype(np.int32), (LEV * U).astype(np.int32)[qa], B, 128)
-    ua = upsample(rec.astype(np.float32) / U)
-    d = h - ua
-    Rb = relief(h, 32)
-    sfb = sea.reshape(H8 // 32, 32, W8 // 32, 32).mean((1, 3))
-    qb = quant(np.where(sfb > 0.98, np.clip(Rb / kbs, 6, 96), np.clip(Rb / kb, 0.5, 24)))
-    sb = LEV[qb].astype(np.float32)
-    S = np.repeat(np.repeat(sb, 32, 0), 32, 1)
-    q = np.sign(d) * np.floor(np.abs(d) / S + 0.38)
-    r = h - (ua + q * S)  # zone morte elargie
-    q = q.clip(-127, 127).astype(np.int32)
-    z = np.where(q >= 0, 2 * q, -2 * q - 1).astype(np.uint8)
-    print(
-        f"relief : erreur moyenne {np.sqrt((r[~sea] ** 2).mean()):.1f} m sur terre, {np.sqrt((r[sea] ** 2).mean()):.1f} m en mer",
-        flush=True,
-    )
-    return dict(base=o, esc=e.astype(np.int16), qa=qa, det=tile_order(z, 128), qb=qb)
+def water7(a):
+    return (np.round(a * 7) + 7).astype(np.uint8)
 
 
-r = encode(30, 10, 12, 2.5)
-tot = put("hbase", r["base"]) + put("hesc", r["esc"]) + put("hqa", r["qa"]) + put("hdet", r["det"]) + put("hqb", r["qb"])
-n4 = lambda q: (q[::2] | (q[1::2] << 4)).astype(np.uint8)
-tot += put("cls", n4(tile_order(cls, 128)))
-riv = np.load(WORK / "rivers.npy")
-riv = np.where((cls == 0) | (cls == 13), 0, riv)
-tot += put("riv", n4(tile_order(np.round(riv / 17).astype(np.uint8), 128)))
-lf = np.load(WORK / "landfrac.npy").astype(np.int32)
-lk = np.load(WORK / "lakefrac.npy").astype(np.int32)
-sea = 255 - lf
-sea = np.where((sea >= 128) | (lk == 0), sea, 0)
-lk = np.where(sea > 0, 0, lk)
-w = 16 + np.round(sea * 15 / 255).astype(np.int32) - np.round(lk * 15 / 255).astype(np.int32)
-tot += put("wat", tile_order(w.astype(np.uint8), 128))
-cl = np.load(WORK / "climate.npy")
-ho = gaussian_filter(np.load(WORK / "hors.npy").reshape(215, 32, 256, 32).mean((1, 3)), 2.2)
-tot += put("clim", np.concatenate([cl, (ho * 255).round().astype(np.uint8)[..., None]], -1))
-print("total %.2f Mo" % (tot / 1e6))
+def river7(a):
+    return np.round(a * 7).astype(np.uint8)
+
+
+# --- relief
+H, S = [h], [sea.astype(np.float32)]
+for _ in range(5):
+    H.append(halve(H[-1]))
+    S.append(halve(S[-1]))
+rec = np.round(4 * H[5]).astype(np.int32)
+first = two_bytes(np.diff(rec, axis=1, prepend=0))
+steps, res = {}, {}
+for l in (4, 3, 2, 1, 0):
+    B, land, wet = QUALITY[l]
+    steps[l] = step_map(H[l], S[l], B, land, wet)
+    q, rec = residual(H[l], up(rec), steps[l], B)
+    res[l] = zigzag(q)
+    assert res[l].max() < (256 if l < 3 else 65536)
+err = rec / 4 - h
+print(f"relief : erreur moyenne {np.sqrt((err[~sea] ** 2).mean()):.1f} m sur terre, {np.sqrt((err[sea] ** 2).mean()):.1f} m en mer")
+patch = np.pad(rec, ((0, -H8 % 64), (0, 0)), mode="edge").reshape(-1, 64, W8 // 64, 64)
+low, high = patch.min((1, 3)) // 4, -(-patch.max((1, 3)) // 4)
+
+# --- aperçu : milieu dominant de chaque maille de 2,5 km, et le second s'il change vraiment la couleur moyenne
+part = np.stack([halve(halve((cls == c).astype(np.float32))) for c in range(14)])
+order = np.argsort(-part, axis=0, kind="stable")
+c1, c2 = order[0].astype(np.uint8), order[1].astype(np.uint8)
+p1, p2 = np.take_along_axis(part, order[:1], 0)[0], np.take_along_axis(part, order[1:2], 0)[0]
+TONES = "8fa79a 22503a 4c7a33 356333 3f6b47 6a9742 53803f 84b253 88904f b7bc7b 5c9c84 9c958a f1f7fb 2f6f92".split()
+tone = np.array([[int(t[i : i + 2], 16) for i in (0, 2, 4)] for t in TONES], np.float32)
+gap = np.sqrt(((tone[:, None] - tone[None]) ** 2).mean(-1))
+wet1, wet2 = np.isin(c1, (0, 13)), np.isin(c2, (0, 13))
+share = p2 / (p1 + p2)
+second = ~wet2 & (p2 > 0) & (wet1 | ((share > 0.12) & (share * gap[c1, c2] > 9)))
+c2 = np.where(second, c2, 0)
+
+shutil.rmtree(TILES, ignore_errors=True)
+clim = np.load(WORK / "climate.npy")
+away = gaussian_filter(np.load(WORK / "hors.npy").reshape(215, 32, 256, 32).mean((1, 3)), 2.2)
+w2, r2 = water7(halve(halve(water))), np.round(15 * np.sqrt(halve(halve(river)))).astype(np.uint8)
+total = write(
+    "overview",
+    first,
+    *(steps[l].tobytes() for l in (4, 3, 2, 1, 0)),
+    *(two_bytes(res[l]) for l in (4, 3)),
+    *(b.astype(np.uint8).tobytes() for b in blocks(res[2])),
+    *(nibbles(b) for a in (c1, c2, w2, r2) for b in blocks(a)),
+    np.dstack([clim, (away * 255).round().astype(np.uint8)]).tobytes(),
+    np.load(WORK / "reg.npy").tobytes(),
+    two_bytes(low),
+    two_bytes(high),
+)
+print(f"aperçu : {total / 1e6:.2f} Mo")
+
+# --- tuiles
+P, w1, r1 = cls[::2, ::2], water7(halve(water)), river7(halve(river))
+sizes = []
+for y in range(0, H8 // 2, T):
+    for x in range(0, W8 // 2, T):
+        z = np.s_[y : y + T, x : x + T]
+        edge = np.s_[max(0, y - 2) : y + T + 2, max(0, x - 2) : x + T + 2]  # deux mailles de marge pour prédire le niveau 0
+        sizes.append(write(f"1/{x // T}-{y // T}", res[1][edge].astype(np.uint8).tobytes(), nibbles(P[z]), nibbles(w1[z]), nibbles(r1[z])))
+print(
+    f"niveau 1 : {len(sizes)} tuiles, {sum(sizes) / 1e6:.2f} Mo, {np.mean(sizes) / 1e3:.0f} ko en moyenne, {max(sizes) / 1e3:.0f} au plus"
+)
+
+w0, r0 = water7(water), river7(river)
+sizes = []
+for y in range(0, H8, T):
+    for x in range(0, W8, T):
+        z = np.s_[y : y + T, x : x + T]
+        c, p = cls[z], cls[z][::2, ::2]
+        right, down = np.roll(p, -1, 1), np.roll(p, -1, 0)
+        right[:, -1], down[-1] = p[:, -1], p[-1]
+        # trois mailles sur quatre restent à donner : 0 et 1 désignent une voisine déjà connue, sinon 2 + milieu
+        e, s, d = c[::2, 1::2], c[1::2, ::2], c[1::2, 1::2]
+        e_, s_, d_ = (
+            np.where(a == b, 0, np.where(a == b2, 1, a + 2)).astype(np.uint8) for a, b, b2 in ((e, p, right), (s, p, down), (d, e, s))
+        )
+        sizes.append(write(f"0/{x // T}-{y // T}", res[0][z].astype(np.uint8).tobytes(), *map(nibbles, (e_, s_, d_, w0[z], r0[z]))))
+print(
+    f"niveau 0 : {len(sizes)} tuiles, {sum(sizes) / 1e6:.2f} Mo, {np.mean(sizes) / 1e3:.0f} ko en moyenne, {max(sizes) / 1e3:.0f} au plus"
+)
+
+# références pour check.mjs, qui vérifie le décodeur
+np.save(WORK / "check_h.npy", rec.astype(np.int16))
+np.save(WORK / "check_c.npy", (cls | (np.round(r0 * 15 / 7).astype(np.uint8) << 4)).astype(np.uint8))
+np.save(WORK / "check_w.npy", w0)

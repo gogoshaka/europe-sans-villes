@@ -9,6 +9,7 @@ export const LON0 = 15,
 export const PATCH_N = 64; // cellules par tuile de terrain
 export const LEVELS = 5; // niveaux de détail 0 (fin) … 4
 export const PATCH0 = PATCH_N * TEX;
+export const TILE_M = 256 * TEX; // côté d'une tuile de niveau 0
 export const RANGE0 = 4.5; // portée du niveau le plus fin
 export const TREE_M = 72; // arbres potentiels par côté de tuile
 

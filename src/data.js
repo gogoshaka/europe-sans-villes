@@ -1,149 +1,278 @@
-import { TW, TH } from './config.js';
+// Données de la carte : un aperçu complet, puis des tuiles chargées selon la zone regardée.
+// Le format des fichiers est décrit dans pipeline/pack.py.
+import { TW, TH, SX, SZ } from './config.js';
 
-const tick = () => new Promise((r) => setTimeout(r, 0));
+export const TILE = 256; // côté d'une tuile, en mailles de son niveau
+const STEPS = [1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384]; // quarts de mètre
 
-async function bytes(name) {
-  const el = document.getElementById('d-' + name);
-  const s = el.textContent;
-  el.remove();
+export const hash = (a, b, c) => {
+  let h = (a * 374761393 + b * 668265263 + c * 1274126177) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+};
+
+// --- lecture : par le réseau sur le site, dans la page elle-même pour la version hors ligne
+const pack = globalThis.document?.getElementById('pack');
+const files = pack && JSON.parse(document.getElementById('files').textContent);
+const text = pack?.textContent;
+export const offline = !!files;
+pack?.remove();
+
+function fromBase64(s) {
   if (Uint8Array.fromBase64) return Uint8Array.fromBase64(s);
-  const out = new Uint8Array((s.length / 4) * 3 - (s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0));
-  for (let i = 0, o = 0; i < s.length; i += 1 << 20) {
-    const b = atob(s.slice(i, i + (1 << 20)));
-    for (let j = 0; j < b.length; j++) out[o++] = b.charCodeAt(j);
-    if (!(i & 0x3ffffff)) await tick();
+  const b = atob(s),
+    out = new Uint8Array(b.length);
+  for (let i = 0; i < b.length; i++) out[i] = b.charCodeAt(i);
+  return out;
+}
+
+export async function read(name, onBytes) {
+  let body;
+  if (files) body = new Blob([fromBase64(text.substr(...files[name]))]).stream();
+  else {
+    // l'aperçu est demandé dès l'en-tête de la page (window.first)
+    const r = await (onBytes ? window.first : fetch(`tiles/${name}.bin?v=${VERSION}`, { signal: AbortSignal.timeout(30000) }));
+    if (!r.ok) throw new Error(`${name} : ${r.status}`);
+    body = r.body;
+    if (onBytes)
+      body = body.pipeThrough(
+        new TransformStream({
+          transform(chunk, out) {
+            onBytes(chunk.length);
+            out.enqueue(chunk);
+          },
+        }),
+      );
+  }
+  return new Uint8Array(await new Response(body.pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+}
+
+// --- relief
+// Agrandit ×2 la zone (x0, y0, w, h) du niveau enfant. src contient les parents à partir de (sx, sy), sw par ligne ;
+// W × H est la taille du niveau parent. Mêmes calculs entiers que up() dans pipeline/codec.py.
+export function up2(src, sx, sy, sw, W, H, x0, y0, w, h) {
+  const out = new Int16Array(w * h),
+    a0 = Math.max(0, (x0 >> 1) - 2),
+    n = Math.min(W, ((x0 + w - 1) >> 1) + 3) - a0,
+    t = new Int32Array(n),
+    c = new Int32Array(4 * w),
+    col = (v) => Math.min(W - 1, Math.max(0, v)) - a0,
+    row = (v) => (Math.min(H - 1, Math.max(0, v)) - sy) * sw + a0 - sx;
+  for (let x = 0; x < w; x++) {
+    const i = (x0 + x) >> 1,
+      s = (x0 + x) & 1 ? 1 : -1;
+    c.set([col(i - s), col(i), col(i + s), col(i + 2 * s)], 4 * x);
+  }
+  for (let y = 0; y < h; y++) {
+    const j = (y0 + y) >> 1,
+      s = (y0 + y) & 1 ? 1 : -1,
+      r0 = row(j - s),
+      r1 = row(j),
+      r2 = row(j + s),
+      r3 = row(j + 2 * s),
+      o = y * w;
+    for (let k = 0; k < n; k++) t[k] = 14 * src[r1 + k] + 4 * src[r2 + k] - src[r0 + k] - src[r3 + k];
+    for (let x = 0, k = 0; x < w; x++, k += 4) out[o + x] = (14 * t[c[k + 1]] + 4 * t[c[k + 2]] - t[c[k]] - t[c[k + 3]] + 128) >> 8;
   }
   return out;
 }
-export async function layer(name) {
-  const st = new Blob([await bytes(name)]).stream().pipeThrough(new DecompressionStream('deflate'));
-  return new Uint8Array(await new Response(st).arrayBuffer());
+
+// ajoute l'écart stocké ; un pas par bloc de 2^s mailles, bw blocs par ligne
+function addResidual(h, z, x0, y0, w, n, steps, s, bw) {
+  for (let y = 0, i = 0; y < n; y++) {
+    const b = ((y0 + y) >> s) * bw;
+    for (let x = 0; x < w; x++, i++) {
+      const v = z[i];
+      if (v) h[i] += (v & 1 ? -((v + 1) >> 1) : v >> 1) * STEPS[steps[b + ((x0 + x) >> s)]];
+    }
+  }
 }
 
-const LEVU = [1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384]; // pas en quarts de mètre
-
-function halfTable() {
-  // entier signé (1/4 m) → demi-flottant en mètres
+// altitude en quarts de mètre → demi-flottant en mètres
+const HALF = (() => {
   const t = new Uint16Array(65536),
     f = new Float32Array(1),
     u = new Uint32Array(f.buffer);
   for (let i = 0; i < 65536; i++) {
     f[0] = (i - 32768) / 4;
-    const b = u[0],
-      s = (b >>> 16) & 0x8000,
-      e = ((b >>> 23) & 255) - 112,
-      m = b & 0x7fffff;
-    t[i] = f[0] === 0 ? 0 : e <= 0 ? s : s | ((e << 10) + ((m + 0x1000) >>> 13));
+    const s = (u[0] >>> 16) & 0x8000,
+      e = ((u[0] >>> 23) & 255) - 112;
+    t[i] = e <= 0 ? s : s | ((e << 10) + (((u[0] & 0x7fffff) + 0x1000) >>> 13));
   }
   return t;
+})();
+export function toHalf(h) {
+  const out = new Uint16Array(h.length);
+  for (let i = 0; i < h.length; i++) out[i] = HALF[h[i] + 32768];
+  return out;
 }
 
-// Décodage du relief : base 4096 (prédiction MED) puis détail 8192.
-function decodeBase(sym, esc, qa) {
-  const W = TW / 2,
-    H = TH / 2,
-    rec = new Int16Array(W * H),
-    T = 128,
-    bw = W >> 4;
-  let n = 0,
-    e = 0;
-  for (let ty = 0; ty < H; ty += T)
-    for (let tx = 0; tx < W; tx += T) {
-      const ye = Math.min(ty + T, H),
-        xe = Math.min(tx + T, W);
-      for (let y = ty; y < ye; y++)
-        for (let x = tx; x < xe; x++) {
-          const i = y * W + x;
-          const a = x > 0 ? rec[i - 1] : y > 0 ? rec[i - W] : 0;
-          const b = y > 0 ? rec[i - W] : a;
-          const c = x > 0 && y > 0 ? rec[i - W - 1] : b;
-          const mx = a > b ? a : b,
-            mn = a > b ? b : a;
-          const p = c >= mx ? mn : c <= mn ? mx : a + b - c;
-          const z = sym[n++],
-            r = z === 255 ? esc[e++] : z & 1 ? -((z + 1) >> 1) : z >> 1;
-          rec[i] = p + r * LEVU[qa[(y >> 4) * bw + (x >> 4)]];
-        }
-    }
-  return rec;
+const WATER = Uint8Array.from({ length: 16 }, (_, v) => Math.min(255, Math.round(128 + ((v - 7) * 127) / 7))); // lac 1, terre 128, mer 255
+const RIVER = Uint8Array.from({ length: 16 }, (_, v) => Math.min(15, Math.round((v * 15) / 7)) << 4);
+
+function bilinear(d, w, h, u, v) {
+  u = Math.min(w - 1.001, Math.max(0, u));
+  v = Math.min(h - 1.001, Math.max(0, v));
+  const i = u | 0,
+    j = v | 0,
+    a = u - i,
+    b = v - j,
+    o = j * w + i;
+  return (d[o] * (1 - a) + d[o + 1] * a) * (1 - b) + (d[o + w] * (1 - a) + d[o + w + 1] * a) * b;
 }
 
-export async function loadAll(progress) {
-  const step = async (p, t) => {
-    progress(p, t);
-    await tick();
-  };
-  await step(0.02, 'Relief et fonds marins');
-  const [hb, he, qa] = await Promise.all(['hbase', 'hesc', 'hqa'].map(layer));
-  await step(0.15);
-  const base = decodeBase(hb, new Int16Array(he.buffer), qa);
-  await step(0.28);
-  const [det, qb] = await Promise.all(['hdet', 'hqb'].map(layer));
-  await step(0.36);
-  const HT = halfTable(),
-    h16 = new Uint16Array(TW * TH),
-    W = TW / 2,
-    H = TH / 2,
-    T = 128;
-  let n = 0;
-  for (let ty = 0; ty < TH; ty += T) {
-    const ye = Math.min(ty + T, TH);
-    for (let tx = 0; tx < TW; tx += T)
-      for (let y = ty; y < ye; y++) {
-        const i0 = (y >> 1) * W,
-          k = (y >> 1) + (y & 1 ? 1 : -1),
-          k0 = (k < 0 ? 0 : k >= H ? H - 1 : k) * W;
-        const qr = (y >> 5) * 256,
-          o = y * TW;
-        for (let x = tx; x < tx + T; x++) {
-          const j = x >> 1;
-          let l = j + (x & 1 ? 1 : -1);
-          if (l < 0) l = 0;
-          else if (l >= W) l = W - 1;
-          const u = (9 * base[i0 + j] + 3 * base[i0 + l] + 3 * base[k0 + j] + base[k0 + l] + 8) >> 4;
-          const z = det[n++],
-            q = z & 1 ? -((z + 1) >> 1) : z >> 1;
-          h16[o + x] = HT[u + q * LEVU[qb[qr + (x >> 5)]] + 32768];
-        }
+export class Field {
+  constructor(b) {
+    let o = 0;
+    const take = (n) => b.subarray(o, (o += n)),
+      two = (n) => {
+        const lo = take(n),
+          hi = take(n),
+          r = new Uint16Array(n);
+        for (let i = 0; i < n; i++) r[i] = lo[i] | (hi[i] << 8);
+        return r;
+      };
+    // relief, de 20 km à 2,5 km par maille
+    let W = TW >> 5,
+      H = TH >> 5,
+      h = new Int16Array(two(W * H).buffer);
+    for (let i = 0; i < h.length; i++) if (i % W) h[i] += h[i - 1];
+    this.steps = [];
+    for (const l of [4, 3, 2, 1, 0]) this.steps[l] = take(((TW >> l) >> (l ? 4 : 5)) * Math.ceil((TH >> l) / (l ? 16 : 32)));
+    for (const l of [4, 3, 2]) {
+      const w = TW >> l,
+        n = TH >> l;
+      h = up2(h, 0, 0, W, W, H, 0, 0, w, n);
+      if (l > 2) addResidual(h, two(w * n), 0, 0, w, n, this.steps[l], 4, w >> 4);
+      else {
+        const z = new Uint8Array(w * n);
+        for (let y = 0; y < n; y += 128) for (let x = 0; x < w; x += 128) for (let j = y; j < Math.min(y + 128, n); j++) z.set(take(128), j * w + x);
+        addResidual(h, z, 0, 0, w, n, this.steps[l], 4, w >> 4);
       }
-    if (!(ty & 1023)) await step(0.36 + (0.24 * ty) / TH);
-  }
-  await step(0.62, 'Forêts, prairies, cultures');
-  const [cp, rp] = await Promise.all(['cls', 'riv'].map(layer));
-  const cls = new Uint8Array(TW * TH);
-  n = 0;
-  for (let ty = 0; ty < TH; ty += T)
-    for (let tx = 0; tx < TW; tx += T) {
-      const ye = Math.min(ty + T, TH);
-      for (let y = ty; y < ye; y++)
-        for (let x = tx, o = y * TW; x < tx + T; x += 2, n++) {
-          const c = cp[n],
-            r = rp[n];
-          cls[o + x] = (c & 15) | ((r & 15) << 4);
-          cls[o + x + 1] = (c >> 4) | (r & 240);
-        }
+      W = w;
+      H = n;
     }
-  await step(0.78, 'Côtes, lacs et fleuves');
-  const wp = await layer('wat'),
-    wat = new Uint8Array(TW * TH),
-    WT = new Uint8Array(32);
-  for (let i = 0; i < 32; i++) WT[i] = Math.max(0, Math.min(255, Math.round(128 + ((i - 16) * 127) / 15)));
-  n = 0;
-  for (let ty = 0; ty < TH; ty += T)
-    for (let tx = 0; tx < TW; tx += T) {
-      const ye = Math.min(ty + T, TH);
-      for (let y = ty; y < ye; y++) for (let x = tx, o = y * TW; x < tx + T; x++) wat[o + x] = WT[wp[n++]];
-    }
-  await step(0.9, 'Mise en lumière');
-  const c3 = await layer('clim'),
-    clim = new Uint8Array(256 * 215 * 4);
-  for (let i = 0; i < 256 * 215; i++) {
-    clim[4 * i] = c3[3 * i];
-    clim[4 * i + 1] = c3[3 * i + 1];
-    clim[4 * i + 2] = c3[3 * i + 2];
-    clim[4 * i + 3] = 255;
+    this.h2 = h;
+    // plans de demi-octets : milieu dominant, second milieu, eau, fleuves
+    const plane = (set) => {
+      for (let y = 0; y < H; y += 128)
+        for (let x = 0; x < W; x += 128)
+          for (let j = y; j < Math.min(y + 128, H); j++)
+            for (let i = j * W + x, e = i + 128; i < e; i += 2) {
+              const v = b[o++];
+              set(i, v & 15);
+              set(i + 1, v >> 4);
+            }
+    };
+    const mix = (this.mix = new Uint8Array(2 * W * H)),
+      water = (this.water = new Uint8Array(W * H));
+    plane((i, v) => (mix[2 * i] = v));
+    plane((i, v) => (mix[2 * i] |= v << 4));
+    plane((i, v) => (water[i] = WATER[v]));
+    plane((i, v) => (mix[2 * i + 1] = v));
+    // teinte régionale, noms, altitudes extrêmes par carré de 64 mailles
+    const c = take(256 * 215 * 3);
+    this.clim = new Uint8Array(256 * 215 * 4).fill(255);
+    for (let i = 0; i < 256 * 215; i++) this.clim.set(c.subarray(3 * i, 3 * i + 3), 4 * i);
+    this.names = take(512 * 430);
+    const n = (TW / 64) * Math.ceil(TH / 64);
+    this.low = Float32Array.from(new Int16Array(two(n).buffer));
+    this.high = Float32Array.from(new Int16Array(two(n).buffer));
+    // tuiles reçues
+    this.t1 = new Array(16 * 14).fill(null);
+    this.t0 = new Array(32 * 27).fill(null);
   }
-  return { h16, base, cls, wat, clim };
+
+  // Tuile de niveau 1 : relief avec deux mailles de marge (h, à partir de ax, ay), milieux et fleuves (c), eau (w)
+  add1(x, y, b) {
+    const W = TW >> 1,
+      H = TH >> 1,
+      n = Math.min(TILE, H - y * TILE),
+      ax = Math.max(0, x * TILE - 2),
+      ay = Math.max(0, y * TILE - 2),
+      aw = Math.min(W, (x + 1) * TILE + 2) - ax,
+      ah = Math.min(H, (y + 1) * TILE + 2) - ay,
+      h = up2(this.h2, 0, 0, W >> 1, W >> 1, H >> 1, ax, ay, aw, ah),
+      c = new Uint8Array(TILE * n),
+      w = new Uint8Array(TILE * n),
+      half = c.length / 2;
+    addResidual(h, b, ax, ay, aw, ah, this.steps[1], 4, W >> 4);
+    for (let i = 0, o = aw * ah; i < half; i++, o++) {
+      const p = b[o],
+        q = b[o + half],
+        r = b[o + 2 * half];
+      c[2 * i] = (p & 15) | RIVER[r & 15];
+      c[2 * i + 1] = (p >> 4) | RIVER[r >> 4];
+      w[2 * i] = WATER[q & 15];
+      w[2 * i + 1] = WATER[q >> 4];
+    }
+    return (this.t1[y * 16 + x] = { h, ax, ay, aw, ah, c, w, n });
+  }
+
+  // Tuile de niveau 0 : complète la tuile de niveau 1 qui la contient
+  add0(x, y, b) {
+    const p = this.t1[(y >> 1) * 16 + (x >> 1)],
+      n = Math.min(TILE, TH - y * TILE),
+      h = up2(p.h, p.ax, p.ay, p.aw, TW >> 1, TH >> 1, x * TILE, y * TILE, TILE, n),
+      c = new Uint8Array(TILE * n),
+      w = new Uint8Array(TILE * n),
+      M = TILE / 2,
+      N = n / 2,
+      plane = (M * N) / 2,
+      o = TILE * n,
+      at = (k, i) => (i & 1 ? b[o + k * plane + (i >> 1)] >> 4 : b[o + k * plane + (i >> 1)] & 15);
+    addResidual(h, b, x * TILE, y * TILE, TILE, n, this.steps[0], 5, TW >> 5);
+    for (let j = 0, i = 0; j < N; j++)
+      for (let k = 0; k < M; k++, i++) {
+        const q = ((y & 1) * M + j) * TILE + (x & 1) * M + k,
+          a = p.c[q] & 15,
+          e = at(0, i),
+          s = at(1, i),
+          d = at(2, i),
+          east = e > 1 ? e - 2 : e && k < M - 1 ? p.c[q + 1] & 15 : a,
+          south = s > 1 ? s - 2 : s && j < N - 1 ? p.c[q + TILE] & 15 : a,
+          r = 2 * j * TILE + 2 * k;
+        c[r] = a;
+        c[r + 1] = east;
+        c[r + TILE] = south;
+        c[r + TILE + 1] = d > 1 ? d - 2 : d ? south : east;
+      }
+    for (let i = 0, a = o + 3 * plane, z = a + 4 * plane; i < c.length; i += 2, a++, z++) {
+      w[i] = WATER[b[a] & 15];
+      w[i + 1] = WATER[b[a] >> 4];
+      c[i] |= RIVER[b[z] & 15];
+      c[i + 1] |= RIVER[b[z] >> 4];
+    }
+    for (let i = 0; i < c.length; i++) if (!(c[i] & 15) && h[i] > -4) h[i] = -4; // la mer reste sous le niveau zéro
+    this.t0[y * 32 + x] = c;
+    return { h, c, w, n };
+  }
+
+  // altitude moyenne de la maille (m), avec le meilleur détail reçu
+  height(x, z) {
+    const u = Math.min(TW - 1, Math.max(0, (x / SX + 0.5) * TW)),
+      v = Math.min(TH - 1, Math.max(0, (z / SZ + 0.5) * TH)),
+      t = this.t1[(v >> 9) * 16 + (u >> 9)];
+    return (
+      (t ? bilinear(t.h, t.aw, t.ah, u / 2 - 0.5 - t.ax, v / 2 - 0.5 - t.ay) : bilinear(this.h2, TW >> 2, TH >> 2, u / 4 - 0.5, v / 4 - 0.5)) / 4
+    );
+  }
+
+  // milieu | fleuve << 4, ou -1 hors de la carte. Sans détail, le second milieu occupe un tiers des mailles,
+  // sauf si main demande le milieu dominant.
+  classAt(x, z, main) {
+    const i = Math.floor((x / SX + 0.5) * TW),
+      j = Math.floor((z / SZ + 0.5) * TH);
+    if (i < 0 || j < 0 || i >= TW || j >= TH) return -1;
+    const a = this.t0[(j >> 8) * 32 + (i >> 8)];
+    if (a) return a[(j & 255) * TILE + (i & 255)];
+    const t = this.t1[(j >> 9) * 16 + (i >> 9)];
+    if (t) return t.c[((j >> 1) & 255) * TILE + ((i >> 1) & 255)];
+    const o = 2 * ((j >> 2) * (TW >> 2) + (i >> 2)),
+      c = this.mix[o],
+      r = this.mix[o + 1];
+    return (c > 15 && !main && hash(i, j, 3) < 0.33 ? c >> 4 : c & 15) | (Math.round((r * r) / 15) << 4);
+  }
 }
 
 // Texture de bruit répétable : R bruit large, G bruit fin, B parcelle (identifiant), A bord de parcelle

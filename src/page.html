@@ -12,6 +12,7 @@
 <meta property="og:url" content="https://gogoshaka.github.io/europe-sans-villes/">
 <meta property="og:image" content="https://gogoshaka.github.io/europe-sans-villes/apercu.jpg">
 <meta name="twitter:card" content="summary_large_image">
+<!--HEAD-->
 <style>
 :root{--ink:#22302a;--soft:#5b665f;--line:rgba(34,48,42,.14);--paper:rgba(250,248,242,.88);--leaf:#2f6246;font:15px/1.4 ui-sans-serif,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;color:var(--ink);color-scheme:light}
 *{box-sizing:border-box;margin:0}
@@ -39,6 +40,7 @@ h2 button{font-weight:500;color:var(--leaf);text-decoration:underline;text-under
 .sl{display:grid;grid-template-columns:46px 1fr 70px;align-items:center;gap:8px}.sl output{text-align:right;font-size:13.5px;font-variant-numeric:tabular-nums;color:var(--soft)}
 input[type=range]{width:100%;accent-color:var(--leaf);height:20px;cursor:pointer}
 .tg{display:flex;gap:16px}.tg label{display:flex;gap:6px;align-items:center;cursor:pointer}.tg input{accent-color:var(--leaf);width:16px;height:16px;cursor:pointer}
+#save:disabled{opacity:.65;cursor:default}
 #save{justify-self:start;padding:7px 13px;border-radius:9px;background:var(--leaf);color:#fff;font-weight:500}#save:hover{background:#264f39}
 .how{color:var(--soft);font-size:12.5px}.tc{display:none}@media(pointer:coarse){.ms{display:none}.tc{display:inline}}
 details{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;font-size:12.5px;color:var(--soft)}
@@ -52,6 +54,7 @@ summary{cursor:pointer;color:var(--ink);font-size:13.5px}details p{margin-top:8p
 #ctl button{width:40px;height:40px;background:var(--paper);display:grid;place-items:center}#ctl button+button{margin-top:2px}#ctl button:hover{background:#fff}#ctl svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 #tip{position:fixed;left:0;top:0;max-width:260px;padding:7px 11px;border-radius:9px;background:rgba(28,40,34,.92);color:#fff;font-size:13.5px;pointer-events:none;line-height:1.32}
 #tip b{display:block;font-weight:600}#tip span{color:#d5ded6}
+#net{position:fixed;left:50%;top:16px;transform:translateX(-50%);padding:6px 12px;border-radius:9px;background:var(--paper);color:var(--soft);font-size:13px;pointer-events:none;white-space:nowrap}
 #labels{position:fixed;inset:0;pointer-events:none;overflow:hidden}
 #labels div{position:absolute;left:0;top:0;white-space:nowrap;color:#fff;text-shadow:0 0 3px rgba(10,20,16,.95),0 0 9px rgba(10,20,16,.75),0 1px 2px rgba(10,20,16,.8);transition:opacity .2s;font-weight:600;font-size:14px}
 #labels .m{font-family:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;font-size:16.5px}#labels .s{font:italic 500 15.5px "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;color:#dff3ff}#labels .r{font-style:italic;font-weight:500;color:#cfeaff;font-size:13px}
@@ -60,7 +63,7 @@ summary{cursor:pointer;color:var(--ink);font-size:13.5px}details p{margin-top:8p
 #load b{font:600 27px/1.15 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}#load span{color:var(--soft);max-width:44ch}
 #load div{width:230px;height:4px;border-radius:2px;background:rgba(34,48,42,.16);overflow:hidden}#bar{height:100%;background:var(--leaf);transform:scaleX(0);transform-origin:left;transition:transform .2s;display:block}
 #load.err div{display:none}
-@media(max-width:819px){#panel{left:10px;top:10px;width:min(290px,calc(100% - 20px));max-height:calc(100% - 84px)}#views{left:0;right:0;bottom:10px;padding:0 10px;justify-content:safe center;overflow-x:auto;pointer-events:auto;scrollbar-width:none}}
+@media(max-width:819px){#net{top:auto;bottom:58px}#panel{left:10px;top:10px;width:min(290px,calc(100% - 20px));max-height:calc(100% - 84px)}#views{left:0;right:0;bottom:10px;padding:0 10px;justify-content:safe center;overflow-x:auto;pointer-events:auto;scrollbar-width:none}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -81,32 +84,24 @@ summary{cursor:pointer;color:var(--ink);font-size:13.5px}details p{margin-top:8p
   </div>
   <details><summary>Sources et limites</summary>
     <p>Le relief est exagéré en hauteur, davantage quand on regarde de loin. La valeur affichée est celle de la vue en cours.</p>
-    <p>Une maille fait environ 620 m de côté ; l’altitude au survol est sa moyenne, donc plus basse que les sommets. Les arbres sont des symboles, plantés seulement dans les mailles de forêt. La roche et la neige des sommets sont accentuées selon l’altitude.</p>
+    <p>Le détail se charge quand on zoome : les mailles passent de 2,5 km à 620 m de côté. L’altitude au survol est la moyenne d’une maille, donc plus basse que les sommets. Les arbres sont des symboles, plantés seulement dans les mailles de forêt. La roche et la neige des sommets sont accentuées selon l’altitude.</p>
     <p>Les surfaces portent sur les terres d’Europe, de l’Atlantique à l’Oural et au Caucase. __URB__ km² bâtis y ont été effacés. La source ne précise pas le type de __UNK__ % des forêts ; il est alors déduit du voisinage. Les forêts comprennent les bois clairs, dès 15 % de couvert. Vergers, oliveraies et vignes y sont classés en bois ou en landes.</p>
     <p>Relief et fonds marins : <a href="https://doi.org/10.25921/fd45-gt74">ETOPO 2022</a>, NOAA NCEI. Occupation du sol 2019 : <a href="https://doi.org/10.5281/zenodo.3939050">Copernicus Global Land Service LC100 v3</a>, Buchhorn et al. Cours d’eau : <a href="https://www.hydrosheds.org/hydroatlas">RiverATLAS v1.0</a>, Linke et al. 2019, Lehner et Grill 2013. Ces deux derniers jeux sont sous licence <a href="https://creativecommons.org/licenses/by/4.0/deed.fr">CC BY 4.0</a> et ont été modifiés.</p>
-    <p>Nuances de verdeur : NASA Blue Marble, par GIBS. Noms : Natural Earth. <a href="https://github.com/gogoshaka/europe-sans-villes">Code et données sur GitHub</a>.</p>
+    <p>Nuances de verdeur : NASA Blue Marble, par GIBS. Noms : Natural Earth. <a href="https://github.com/gogoshaka/europe-sans-villes">Code et données sur GitHub</a>.</p><!--WEB-->
+    <p><a href="offline.html" download="europe-sans-villes.html">Télécharger la carte complète</a> (__OFFLINE__ Mo) pour l’ouvrir sans connexion.</p><!--/WEB-->
   </details>
 </aside>
 <div id="ctl" role="group" aria-label="Déplacer la vue">
   <button id="in" type="button" aria-label="Zoomer" title="Zoomer"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button><button id="out" type="button" aria-label="Dézoomer" title="Dézoomer"><svg viewBox="0 0 20 20"><path d="M4 10h12"/></svg></button><button id="left" type="button" aria-label="Pivoter à gauche" title="Pivoter à gauche"><svg viewBox="0 0 20 20"><path d="M4.500 8.500A6 6 0 1 1 5 13.500M4 4.500v4.200h4.200"/></svg></button><button id="right" type="button" aria-label="Pivoter à droite" title="Pivoter à droite"><svg viewBox="0 0 20 20"><path d="M15.500 8.500A6 6 0 1 0 15 13.500M16 4.500v4.200h-4.200"/></svg></button>
 </div>
 <nav id="views" aria-label="Vues"></nav>
+<div id="net" role="status" hidden></div>
 <div id="tip" hidden><b></b><span></span></div>
 <div id="load" role="status"><b>L’Europe sans les villes</b><div><i id="bar"></i></div><span>Chargement</span></div>
-<script>
-// avancement du téléchargement, avant que le programme en fin de page ne prenne le relais
-{
-  const bar = document.getElementById('bar'), t = setInterval(() => {
-    if (document.readyState !== 'loading') return clearInterval(t);
-    let n = 0; for (const s of document.querySelectorAll('script[id^=d-]')) for (const c of s.childNodes) n += c.length;
-    bar.style.transform = `scaleX(${.7 * n / __SIZE__})`;
-  }, 120);
-}
-</script>
-<!--DATA-->
 <!--
 __THREE_LICENSE__
 -->
+<!--DATA-->
 <script>/*APP*/</script>
 </body>
 </html>

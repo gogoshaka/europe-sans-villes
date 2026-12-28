@@ -131,19 +131,58 @@ export const ALBEDO_FS =
   COMMON +
   /* glsl */ `
 in vec2 vUv; out vec4 o;
+uniform usampler2D uMix, uHas;       // aperçu : deux milieux et fleuves par maille de 2,5 km ; zones détaillées
+vec3 c = vec3(0.); float w = 0.;
+void add(int q, float p, vec3 clim, float h, vec4 n, vec4 m){
+  bool wet = q == 0 || q == 13; if (wet) p *= .002;
+  c += p*isolate(classColor(wet ? 7 : q, clim, h, n, m), q); w += p;
+}
 void main(){
-  ivec2 sz = textureSize(uC, 0); int k = max(1, sz.x/4096);
-  ivec2 i = ivec2(gl_FragCoord.xy)*k;
-  vec3 clim = texture(uClim, vUv).rgb; float h = textureLod(uH, vUv, 1.).r;
+  ivec2 px = ivec2(gl_FragCoord.xy); int k = max(1, textureSize(uC, 0).x/4096);
+  vec3 clim = texture(uClim, vUv).rgb; float h = textureLod(uH, vUv, 1.).r, r = 0.;
   vec4 n = texture(uNoise, vUv*SIZE*.35), m = texture(uNoise, vUv*SIZE*1.3);
-  vec3 c = vec3(0.); float w = 0., r = 0.;
-  for (int y = 0; y < k; y++) for (int x = 0; x < k; x++) {
-    uint t = texelFetch(uC, i + ivec2(x, y), 0).r; int q = int(t & 15u);
-    r += float(t >> 4)/15.;
-    float p = (q == 0 || q == 13) ? .002 : 1.;
-    c += p*isolate(classColor(q == 0 || q == 13 ? 7 : q, clim, h, n, m), q); w += p;
+  if (texelFetch(uHas, px >> 8, 0).r > 0u) {
+    for (int y = 0; y < k; y++) for (int x = 0; x < k; x++) {
+      uint t = texelFetch(uC, px*k + ivec2(x, y), 0).r;
+      add(int(t & 15u), 1., clim, h, n, m); r += float(t >> 4)/15./float(k*k);
+    }
+  } else {
+    uvec2 t = texelFetch(uMix, px >> 1, 0).rg; int b = int(t.r >> 4);
+    add(int(t.r & 15u), b > 0 ? .67 : 1., clim, h, n, m); if (b > 0) add(b, .33, clim, h, n, m);
+    r = float(t.g*t.g)/225.;
   }
-  o = vec4(sqrt(c/w), r/float(k*k));
+  o = vec4(sqrt(c/w), r);
+}`;
+
+// Agrandissement de l'aperçu à la taille de la carte. uS : aperçu, uK : texels par maille d'aperçu
+export const FILL_H_FS =
+  COMMON +
+  /* glsl */ `
+uniform sampler2D uS, uS2; uniform float uK; in vec2 vUv; out vec4 o;
+vec4 cubic(float t){ float a = t*t, b = a*t; return vec4(a - .5*(b + t), 1.5*b - 2.5*a + 1., 2.*a - 1.5*b + .5*t, .5*(b - a)); }
+void main(){
+  vec2 p = gl_FragCoord.xy/uK - .5; ivec2 i = ivec2(floor(p)), e = textureSize(uS, 0) - 1; p -= floor(p);
+  vec4 X = cubic(p.x), Y = cubic(p.y); float h = 0.;
+  for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) h += X[x]*Y[y]*texelFetch(uS, clamp(i + ivec2(x, y) - 1, ivec2(0), e), 0).r;
+  if (texture(uS2, vUv).r > .75) h = min(h, -1.);      // la mer reste sous le niveau zéro
+  o = vec4(h, 0., 0., 1.);
+}`;
+export const FILL_W_FS =
+  COMMON +
+  /* glsl */ `
+uniform sampler2D uS; in vec2 vUv; out vec4 o; void main(){ o = vec4(texture(uS, vUv).r, 0., 0., 1.); }`;
+export const FILL_C_FS =
+  COMMON +
+  /* glsl */ `
+uniform usampler2D uS; uniform float uK; out uvec4 o;
+uvec2 at(vec2 p){ return texelFetch(uS, clamp(ivec2(floor(p)), ivec2(0), textureSize(uS, 0) - 1), 0).rg; }
+void main(){                         // contours irréguliers plutôt que des carrés de 2,5 km
+  vec2 p = gl_FragCoord.xy/uK, n = p/128.;
+  uvec2 t = at(p + (vec2(texture(uNoise, n).g, texture(uNoise, n.yx + .37).g) - .5)*1.4);
+  if ((t.r & 15u) == 0u || (t.r & 15u) == 13u) t = at(p);
+  uint a = t.r & 15u, b = t.r >> 4; bool wet = a == 0u || a == 13u;
+  if (b > 0u && (wet || texture(uNoise, p/64. + .13).g < .43)) a = b;
+  float r = float(t.g)/15.; o = uvec4(a | uint(r*r*15. + .5) << 4, 0u, 0u, 1u);
 }`;
 
 export const LIGHT_FS =

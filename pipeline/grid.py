@@ -8,8 +8,8 @@ from rasterio.transform import from_origin
 
 ROOT = Path(__file__).resolve().parent
 DATA, WORK = ROOT / "data", ROOT / "work"
-LAYERS, SRC = ROOT.parent / "layers", ROOT.parent / "src"
-for d in (DATA, WORK, LAYERS):
+TILES, SRC = ROOT.parent / "tiles", ROOT.parent / "src"
+for d in (DATA, WORK):
     d.mkdir(exist_ok=True)
 
 LON0, LAT0 = 15.0, 53.0

@@ -1,5 +1,5 @@
 # Raster 512x430 des régions naturelles (massifs, plaines, îles, mers) -> noms français
-import shapefile, numpy as np, json, zlib
+import shapefile, numpy as np, json
 from shapely.geometry import shape
 from rasterio.features import rasterize
 from scipy.ndimage import distance_transform_edt
@@ -109,5 +109,5 @@ for L, mask in ((land, ~isl), (sea, isl)):
         T = T[tuple(i)]
     R[mask] = T[mask]
 print(len(names) - 1, "noms")
-open(LAYERS / "reg.bin", "wb").write(zlib.compress(R.tobytes(), 9))
+np.save(WORK / "reg.npy", R)
 json.dump(names, open(SRC / "names.json", "w", encoding="utf8"), ensure_ascii=False)
