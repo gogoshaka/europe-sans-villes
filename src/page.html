@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%233488a8'/%3E%3Cpath d='M3 25 12 9l5 8 4-6 8 14z' fill='%232f6246'/%3E%3Cpath d='m9.6 13.3 2.4-4.3 2.6 4.2-1.6 1.2-1.300-1z' fill='%23fff'/%3E%3C/svg%3E">
+<title>L’Europe sans les villes, carte en relief</title>
+<meta name="description" content="Carte 3D de l’Europe : montagnes, forêts, prairies, fleuves et fonds marins, sans les villes.">
+<meta property="og:title" content="L’Europe sans les villes">
+<meta property="og:description" content="Carte 3D de l’Europe : montagnes, forêts, prairies, fleuves et fonds marins, sans les villes.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://gogoshaka.github.io/europe-sans-villes/">
+<meta property="og:image" content="https://gogoshaka.github.io/europe-sans-villes/apercu.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+:root{--ink:#22302a;--soft:#5b665f;--line:rgba(34,48,42,.14);--paper:rgba(250,248,242,.88);--leaf:#2f6246;font:15px/1.4 ui-sans-serif,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;color:var(--ink);color-scheme:light}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:#dcd6ca}
+[hidden]{display:none!important}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;outline:none;cursor:grab;touch-action:none;opacity:0;transition:opacity .5s}
+.on #c{opacity:1}#c.grab{cursor:grabbing}#c:focus-visible{box-shadow:inset 0 0 0 3px var(--leaf)}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:left}
+button:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--leaf);outline-offset:2px;border-radius:6px}
+#panel{position:fixed;left:16px;top:16px;width:290px;max-height:calc(100% - 32px);overflow:auto;padding:16px 16px 14px;background:var(--paper);border-radius:14px;box-shadow:0 1px 0 rgba(255,255,255,.7) inset,0 10px 34px rgba(60,50,30,.16);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);opacity:0;transition:opacity .5s .3s;scrollbar-width:thin}
+.on #panel,.on #views{opacity:1}
+header{display:flex;align-items:flex-start;gap:10px}
+h1{flex:1;font:600 23px/1.12 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;letter-spacing:-.01em;text-wrap:balance}
+#fold{flex:none;font-size:13px;color:var(--soft);padding:4px 8px;margin:-2px -8px 0 0;border-radius:7px}
+#fold:hover,.row:hover{background:rgba(34,48,42,.07)}
+#panel.shut{width:auto;padding:10px 14px}#panel.shut>:not(header){display:none}#panel.shut h1{font-size:18px}#panel.shut header{align-items:center}
+.lead{margin-top:8px;color:var(--soft);font-size:13.5px}
+h2{font-size:13px;font-weight:600;margin:14px 0 4px;display:flex;justify-content:space-between;align-items:baseline;min-height:20px}
+h2 button{font-weight:500;color:var(--leaf);text-decoration:underline;text-underline-offset:3px}
+.row{display:flex;align-items:center;gap:10px;width:calc(100% + 16px);margin:0 -8px;padding:4px 8px;border-radius:7px;transition:opacity .2s}
+.row i{width:16px;height:16px;border-radius:5px;box-shadow:inset 0 0 0 1px rgba(20,30,20,.18);flex:none}
+.row span{flex:1}.row em{font-style:normal;color:var(--soft);font-variant-numeric:tabular-nums;font-size:13.5px}
+.some .row[aria-pressed=false]{opacity:.5}.row[aria-pressed=true]{background:rgba(47,98,70,.13)}
+.set{border-top:1px solid var(--line);margin-top:12px;padding-top:12px;display:grid;gap:10px}
+.sl{display:grid;grid-template-columns:46px 1fr 70px;align-items:center;gap:8px}.sl output{text-align:right;font-size:13.5px;font-variant-numeric:tabular-nums;color:var(--soft)}
+input[type=range]{width:100%;accent-color:var(--leaf);height:20px;cursor:pointer}
+.tg{display:flex;gap:16px}.tg label{display:flex;gap:6px;align-items:center;cursor:pointer}.tg input{accent-color:var(--leaf);width:16px;height:16px;cursor:pointer}
+#save{justify-self:start;padding:7px 13px;border-radius:9px;background:var(--leaf);color:#fff;font-weight:500}#save:hover{background:#264f39}
+.how{color:var(--soft);font-size:12.5px}.tc{display:none}@media(pointer:coarse){.ms{display:none}.tc{display:inline}}
+details{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;font-size:12.5px;color:var(--soft)}
+summary{cursor:pointer;color:var(--ink);font-size:13.5px}details p{margin-top:8px;overflow-wrap:anywhere}details a{color:var(--leaf)}
+#views{position:fixed;right:16px;bottom:16px;left:322px;display:flex;justify-content:center;gap:2px;pointer-events:none;opacity:0;transition:opacity .5s .3s}
+#views>*{pointer-events:auto}
+#views button{padding:7px 12px;background:var(--paper);white-space:nowrap;font-size:14px}
+#views button:first-child{border-radius:11px 0 0 11px}#views button:last-child{border-radius:0 11px 11px 0}
+#views button:hover{background:#fff}#views button[aria-pressed=true]{background:var(--leaf);color:#fff}
+#ctl{position:fixed;right:16px;top:16px;display:grid;border-radius:11px;overflow:hidden;opacity:0;transition:opacity .5s .3s}.on #ctl{opacity:1}
+#ctl button{width:40px;height:40px;background:var(--paper);display:grid;place-items:center}#ctl button+button{margin-top:2px}#ctl button:hover{background:#fff}#ctl svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#tip{position:fixed;left:0;top:0;max-width:260px;padding:7px 11px;border-radius:9px;background:rgba(28,40,34,.92);color:#fff;font-size:13.5px;pointer-events:none;line-height:1.32}
+#tip b{display:block;font-weight:600}#tip span{color:#d5ded6}
+#labels{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+#labels div{position:absolute;left:0;top:0;white-space:nowrap;color:#fff;text-shadow:0 0 3px rgba(10,20,16,.95),0 0 9px rgba(10,20,16,.75),0 1px 2px rgba(10,20,16,.8);transition:opacity .2s;font-weight:600;font-size:14px}
+#labels .m{font-family:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;font-size:16.5px}#labels .s{font:italic 500 15.5px "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;color:#dff3ff}#labels .r{font-style:italic;font-weight:500;color:#cfeaff;font-size:13px}
+#labels .p{font-size:12.5px}#labels .p b{font-size:9px;vertical-align:1px}#labels .p small{font-size:12px;font-weight:500}
+#load{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:10px;text-align:center;padding:24px;background:#dcd6ca}
+#load b{font:600 27px/1.15 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}#load span{color:var(--soft);max-width:44ch}
+#load div{width:230px;height:4px;border-radius:2px;background:rgba(34,48,42,.16);overflow:hidden}#bar{height:100%;background:var(--leaf);transform:scaleX(0);transform-origin:left;transition:transform .2s;display:block}
+#load.err div{display:none}
+@media(max-width:819px){#panel{left:10px;top:10px;width:min(290px,calc(100% - 20px));max-height:calc(100% - 84px)}#views{left:0;right:0;bottom:10px;padding:0 10px;justify-content:safe center;overflow-x:auto;pointer-events:auto;scrollbar-width:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0" role="application" aria-label="Carte de l’Europe en relief. Flèches pour déplacer, Maj et flèches pour pivoter, plus et moins pour zoomer."></canvas>
+<div id="labels" aria-hidden="true" hidden></div>
+<aside id="panel" aria-label="Légende et réglages">
+  <header><h1>L’Europe sans les villes</h1><button id="fold" type="button" aria-expanded="true">Masquer</button></header>
+  <p class="lead">Les zones bâties sont remplacées par le milieu qui les entoure.</p>
+  <h2><span>Part des terres</span><button id="all" type="button" hidden>Tout afficher</button></h2>
+  <div id="legend"></div>
+  <div class="set">
+    <label class="sl"><span>Relief</span><input id="relief" type="range" min="4" max="200" value="100"><output id="relv"></output></label>
+    <label class="sl"><span>Soleil</span><input id="sun" type="range" min="0" max="355" step="5" value="255"><output id="sunv"></output></label>
+    <div class="tg"><label><input id="trees" type="checkbox" checked>Arbres</label><label><input id="rivers" type="checkbox" checked>Fleuves</label><label><input id="names" type="checkbox">Noms</label></div>
+    <button id="save" type="button">Enregistrer l’image</button>
+    <p class="how"><span class="ms">Glisser pour déplacer, molette pour zoomer, Maj + glisser pour pivoter.</span><span class="tc">Un doigt pour déplacer, deux pour zoomer et pivoter.</span> Un clic sur un milieu l’isole.</p>
+  </div>
+  <details><summary>Sources et limites</summary>
+    <p>Le relief est exagéré en hauteur, davantage quand on regarde de loin. La valeur affichée est celle de la vue en cours.</p>
+    <p>Une maille fait environ 620 m de côté ; l’altitude au survol est sa moyenne, donc plus basse que les sommets. Les arbres sont des symboles, plantés seulement dans les mailles de forêt. La roche et la neige des sommets sont accentuées selon l’altitude.</p>
+    <p>Les surfaces portent sur les terres d’Europe, de l’Atlantique à l’Oural et au Caucase. __URB__ km² bâtis y ont été effacés. La source ne précise pas le type de __UNK__ % des forêts ; il est alors déduit du voisinage. Les forêts comprennent les bois clairs, dès 15 % de couvert. Vergers, oliveraies et vignes y sont classés en bois ou en landes.</p>
+    <p>Relief et fonds marins : <a href="https://doi.org/10.25921/fd45-gt74">ETOPO 2022</a>, NOAA NCEI. Occupation du sol 2019 : <a href="https://doi.org/10.5281/zenodo.3939050">Copernicus Global Land Service LC100 v3</a>, Buchhorn et al. Cours d’eau : <a href="https://www.hydrosheds.org/hydroatlas">RiverATLAS v1.0</a>, Linke et al. 2019, Lehner et Grill 2013. Ces deux derniers jeux sont sous licence <a href="https://creativecommons.org/licenses/by/4.0/deed.fr">CC BY 4.0</a> et ont été modifiés.</p>
+    <p>Nuances de verdeur : NASA Blue Marble, par GIBS. Noms : Natural Earth. <a href="https://github.com/gogoshaka/europe-sans-villes">Code et données sur GitHub</a>.</p>
+  </details>
+</aside>
+<div id="ctl" role="group" aria-label="Déplacer la vue">
+  <button id="in" type="button" aria-label="Zoomer" title="Zoomer"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button><button id="out" type="button" aria-label="Dézoomer" title="Dézoomer"><svg viewBox="0 0 20 20"><path d="M4 10h12"/></svg></button><button id="left" type="button" aria-label="Pivoter à gauche" title="Pivoter à gauche"><svg viewBox="0 0 20 20"><path d="M4.500 8.500A6 6 0 1 1 5 13.500M4 4.500v4.200h4.200"/></svg></button><button id="right" type="button" aria-label="Pivoter à droite" title="Pivoter à droite"><svg viewBox="0 0 20 20"><path d="M15.500 8.500A6 6 0 1 0 15 13.500M16 4.500v4.200h-4.200"/></svg></button>
+</div>
+<nav id="views" aria-label="Vues"></nav>
+<div id="tip" hidden><b></b><span></span></div>
+<div id="load" role="status"><b>L’Europe sans les villes</b><div><i id="bar"></i></div><span>Chargement</span></div>
+<script>
+// avancement du téléchargement, avant que le programme en fin de page ne prenne le relais
+{
+  const bar = document.getElementById('bar'), t = setInterval(() => {
+    if (document.readyState !== 'loading') return clearInterval(t);
+    let n = 0; for (const s of document.querySelectorAll('script[id^=d-]')) for (const c of s.childNodes) n += c.length;
+    bar.style.transform = `scaleX(${.7 * n / __SIZE__})`;
+  }, 120);
+}
+</script>
+<!--DATA-->
+<!--
+__THREE_LICENSE__
+-->
+<script>/*APP*/</script>
+</body>
+</html>

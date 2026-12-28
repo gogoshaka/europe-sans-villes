@@ -1,0 +1,6 @@
+node_modules/
+pipeline/.venv/
+pipeline/data/
+pipeline/work/
+__pycache__/
+.DS_Store
