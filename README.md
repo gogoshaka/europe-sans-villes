@@ -14,8 +14,9 @@ To use the map offline, download [`offline.html`](offline.html) (28 MB) and open
 
 ## Good to know
 
-- Heights are exaggerated so the relief stays readable: about ×32 when all of Europe is in view, less as you zoom in. The panel shows the current value and has a slider.
-- One cell is 2.5 km wide in the light version, and 622 m at full detail. Trees are symbols, placed only where the data shows forest.
+- Heights are true to scale by default, so mountains look almost flat when all of Europe is in view: the map is 5,100 km wide and Mont Blanc is under 5 km high. Shadows are strengthened, mostly from afar, to keep the relief visible.
+- The "Accentué" option makes mountains taller, up to 32 times when all of Europe is in view, and adds 3D trees.
+- One cell is 2.5 km wide in the light version, and 622 m at full detail. The 3D trees are symbols, placed only where the data shows forest.
 - Land cover dates from 2019. About 254,000 km² of built-up land was removed in Europe. Each of those cells takes a land type drawn at random from the ones nearby, weighted by how common they are. The result is plausible, not a record of what was there before the cities.
 - The source gives no type (conifer, broadleaf or mixed) for 25% of the forest. It is inferred from nearby forest.
 - The percentages in the legend cover geographic Europe, from the Atlantic to the Urals and the Caucasus.

@@ -50,7 +50,7 @@ async function start() {
     enableDamping: true,
     dampingFactor: 0.09,
     zoomToCursor: true,
-    minDistance: 1.8,
+    minDistance: 1.1,
     maxDistance: 150,
     maxPolarAngle: 80 * D,
     zoomSpeed: 1.1,
@@ -69,8 +69,8 @@ async function start() {
   // --- état
   let W = 1,
     H = 1,
-    gain = 1,
-    rise = calm.matches ? 1 : 0,
+    tall = false, // relief accentué
+    lift = 0, // passage de l'un à l'autre
     fly = null,
     last = 0,
     awake = 0,
@@ -91,7 +91,10 @@ async function start() {
     hold = false,
     calmSince = 0,
     said = '';
-  const auto = (d) => 30 * Math.pow(Math.min(1.12, d / 76), 0.52);
+  // facteur appliqué aux hauteurs à la distance d : 1 en relief réel (t = 0), davantage de loin en relief accentué (t = 1)
+  const height = (d, t) => (30 * Math.pow(Math.min(1.12, d / 76), 0.52)) ** t;
+  // les ombres sont renforcées de loin, sinon le relief réel ne se verrait plus
+  const shade = (d, E, t) => 1.3 * d ** 0.41 * (1 - t) + (E < 11 ? E : 11 + (E - 11) * 0.1) * t;
   const wake = () => {
     awake = performance.now();
     e.dirty = stirred = true;
@@ -118,7 +121,7 @@ async function start() {
     const p0 = cam.position.clone(),
       q0 = cam.quaternion.clone(),
       t = new Vector3(),
-      base = 30 * 0.0545 + 0.42,
+      base = (tall ? 30 : 1) * 0.0545 + 0.42,
       k = Math.tan((cam.fov * D) / 2);
     const ux = 1 - (offs * 2 + 44) / W,
       uy = 1 - (W < 820 ? 150 : 116) / H;
@@ -160,7 +163,7 @@ async function start() {
     return { t, d, pol, az };
   }
   const pose = (n) => {
-    const v = VIEWS[n];
+    const v = VIEWS[n]?.[tall ? 1 : 0];
     if (!v) return overview();
     const [x, z] = lonLatToScene(v[0], v[1]),
       k = Math.max(1, 1.25 / (W / H));
@@ -185,7 +188,7 @@ async function start() {
   };
   // demande le détail utile à une caméra, pour une image de px pixels de haut
   function want(c, focus, px = H * Math.min(2, devicePixelRatio || 1)) {
-    wish = loader.wanted(c, px, focus, (auto(c.position.distanceTo(focus)) * gain) / 1e5);
+    wish = loader.wanted(c, px, focus, height(c.position.distanceTo(focus), +tall) / 1e5);
     loader.request(wish);
   }
   function glide(b, ms) {
@@ -351,11 +354,12 @@ async function start() {
   };
 
   // --- réglages
-  const rel = $('#relief'),
-    sun = $('#sun'),
+  const sun = $('#sun'),
     dirs = ['nord', 'nord-est', 'est', 'sud-est', 'sud', 'sud-ouest', 'ouest', 'nord-ouest'];
-  rel.oninput = () => {
-    gain = +rel.value / 100;
+  const plantTrees = () => e.setTrees($('#trees').checked && (tall || lift > 0));
+  $('#relief').onchange = () => {
+    tall = $('#tall').checked;
+    $('#trees').parentNode.hidden = !tall;
     wake();
   };
   const setSun = () => {
@@ -367,8 +371,8 @@ async function start() {
   };
   sun.oninput = setSun;
   setSun();
-  $('#trees').onchange = (v) => {
-    e.setTrees(v.target.checked);
+  $('#trees').onchange = () => {
+    plantTrees();
     wake();
   };
   $('#rivers').onchange = (v) => {
@@ -470,15 +474,14 @@ async function start() {
   }
 
   // --- boucle
-  const ease = (t) => (t < 0.5 ? 8 * t ** 4 : 1 - (-2 * t + 2) ** 4 / 2),
-    t0 = performance.now();
+  const ease = (t) => (t < 0.5 ? 8 * t ** 4 : 1 - (-2 * t + 2) ** 4 / 2);
   function frame(t) {
     requestAnimationFrame(frame);
     const dt = Math.min(100, t - last);
     last = t;
-    if (rise < 1) {
-      const k = Math.min(1, Math.max(0, (t - t0 - 250) / 1900));
-      rise = k >= 1 ? 1 : 1 - (1 - k) ** 3;
+    if (lift !== +tall) {
+      lift = calm.matches ? +tall : Math.min(1, Math.max(0, lift + (tall ? dt : -dt) / 1100));
+      if (e.trees !== ($('#trees').checked && (tall || lift > 0))) plantTrees();
       wake();
     }
     if (dim !== dimTo) {
@@ -512,24 +515,27 @@ async function start() {
         T.z = z;
       }
     }
-    const E = Math.max(0.01, auto(cam.position.distanceTo(ctl.target)) * gain * rise);
-    if (Math.abs(E - e.E) > 1e-4 * E) {
-      e.setRelief(E);
+    const k = lift * lift * (3 - 2 * lift),
+      d = cam.position.distanceTo(ctl.target),
+      E = height(d, k),
+      S = shade(d, E, k);
+    if (Math.abs(E - e.E) > 1e-4 * E || Math.abs(S / 1e5 - e.u.uEs.value) > 1e-9) {
+      e.setRelief(E, S, k);
       wake();
     }
-    const s = `×${E < 10 ? nf.format(Math.round(E * 2) / 2) : Math.round(E)}`;
-    if (rise === 1 && s !== txt) {
-      txt = $('#relv').textContent = s;
-      rel.setAttribute('aria-valuetext', s);
-    }
-    const fl = Math.max(0, field.height(cam.position.x, cam.position.z)) * e.u.uE.value + 0.22;
+    ctl.minDistance = 1.1 + 0.7 * k;
+    const s = tall
+      ? `Montagnes ${Math.round(height(d, 1))} fois plus hautes qu’en vrai dans cette vue.`
+      : 'Vraies proportions. De loin, les montagnes paraissent presque plates.';
+    if (s !== txt) txt = $('#relv').textContent = s;
+    const fl = Math.max(0, field.height(cam.position.x, cam.position.z)) * e.u.uE.value + 0.05 + 0.17 * k;
     if (cam.position.y < fl) {
       cam.position.y = fl;
       wake();
     }
     // résolution réduite pendant le mouvement si l'affichage peine, pleine à l'arrêt
     const moving = t - awake < 220;
-    if (moving && e.dirty && rise === 1) {
+    if (moving && e.dirty) {
       slow = slow * 0.93 + dt * 0.07;
       if (slow > 30 && q > 0.5) {
         q = Math.max(0.5, q * 0.8);
@@ -606,7 +612,7 @@ async function start() {
     ctl,
     at,
     get ready() {
-      return rise === 1 && !fly && !stirred && !loader.missing(wish) && e.u.uLm.value >= 1 && !e.dirty;
+      return lift === +tall && !fly && !stirred && !loader.missing(wish) && e.u.uLm.value >= 1 && !e.dirty;
     },
   };
 }

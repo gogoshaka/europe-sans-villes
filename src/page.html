@@ -38,6 +38,8 @@ h2 button{font-weight:500;color:var(--leaf);text-decoration:underline;text-under
 .some .row[aria-pressed=false]{opacity:.5}.row[aria-pressed=true]{background:rgba(47,98,70,.13)}
 .set{border-top:1px solid var(--line);margin-top:12px;padding-top:12px;display:grid;gap:10px}
 .sl{display:grid;grid-template-columns:46px 1fr 70px;align-items:center;gap:8px}.sl output{text-align:right;font-size:13.5px;font-variant-numeric:tabular-nums;color:var(--soft)}
+.seg{display:grid;grid-template-columns:46px 1fr 1fr;align-items:center;margin-bottom:5px}.seg label{position:relative;cursor:pointer}.seg input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.seg b{display:block;padding:5px 8px;text-align:center;font-weight:500;background:rgba(34,48,42,.07)}.seg label:nth-of-type(1) b{border-radius:8px 0 0 8px}.seg label:nth-of-type(2) b{border-radius:0 8px 8px 0}.seg :checked+b{background:var(--leaf);color:#fff}.seg :focus-visible+b{outline:2px solid var(--leaf);outline-offset:2px}
 input[type=range]{width:100%;accent-color:var(--leaf);height:20px;cursor:pointer}
 .tg{display:flex;gap:16px}.tg label{display:flex;gap:6px;align-items:center;cursor:pointer}.tg input{accent-color:var(--leaf);width:16px;height:16px;cursor:pointer}
 #save:disabled{opacity:.65;cursor:default}
@@ -76,15 +78,16 @@ summary{cursor:pointer;color:var(--ink);font-size:13.5px}details p{margin-top:8p
   <h2><span>Part des terres</span><button id="all" type="button" hidden>Tout afficher</button></h2>
   <div id="legend"></div>
   <div class="set">
-    <label class="sl"><span>Relief</span><input id="relief" type="range" min="4" max="200" value="100"><output id="relv"></output></label>
-    <label class="sl"><span>Soleil</span><input id="sun" type="range" min="0" max="355" step="5" value="255"><output id="sunv"></output></label>
-    <div class="tg"><label><input id="trees" type="checkbox" checked>Arbres</label><label><input id="rivers" type="checkbox" checked>Fleuves</label><label><input id="names" type="checkbox">Noms</label></div>
+    <div><div class="seg" id="relief" role="radiogroup" aria-label="Relief" aria-describedby="relv"><span>Relief</span><label><input type="radio" name="relief" autocomplete="off" checked><b>Réel</b></label><label><input type="radio" name="relief" id="tall" autocomplete="off"><b>Accentué</b></label></div>
+    <p class="how" id="relv"></p></div>
+    <label class="sl"><span>Soleil</span><input id="sun" type="range" min="0" max="355" step="5" value="255" autocomplete="off"><output id="sunv"></output></label>
+    <div class="tg"><label hidden><input id="trees" type="checkbox" autocomplete="off" checked>Arbres</label><label><input id="rivers" type="checkbox" autocomplete="off" checked>Fleuves</label><label><input id="names" type="checkbox" autocomplete="off">Noms</label></div>
     <button id="save" type="button">Enregistrer l’image</button>
     <p class="how"><span class="ms">Glisser pour déplacer, molette pour zoomer, Maj + glisser pour pivoter.</span><span class="tc">Un doigt pour déplacer, deux pour zoomer et pivoter.</span> Un clic sur un milieu l’isole.</p>
   </div>
   <details><summary>Sources et limites</summary>
-    <p>Le relief est exagéré en hauteur, davantage quand on regarde de loin. La valeur affichée est celle de la vue en cours.</p>
-    <p>Le détail se charge quand on zoome : les mailles passent de 2,5 km à 620 m de côté. L’altitude au survol est la moyenne d’une maille, donc plus basse que les sommets. Les arbres sont des symboles, plantés seulement dans les mailles de forêt. La roche et la neige des sommets sont accentuées selon l’altitude.</p>
+    <p>En relief réel, hauteurs et distances sont à la même échelle. Seules les ombres sont renforcées, surtout de loin, pour que les montagnes restent visibles. En relief accentué, les hauteurs sont multipliées, davantage quand on regarde de loin.</p>
+    <p>Le détail se charge quand on zoome : les mailles passent de 2,5 km à 620 m de côté. L’altitude au survol est la moyenne d’une maille, donc plus basse que les sommets. La roche et la neige des sommets sont renforcées selon l’altitude, moins en relief réel. Les arbres n’apparaissent qu’en relief accentué : ce sont des symboles, bien plus grands que de vrais arbres, plantés dans les mailles de forêt.</p>
     <p>Les surfaces portent sur les terres d’Europe, de l’Atlantique à l’Oural et au Caucase. __URB__ km² bâtis y ont été effacés. La source ne précise pas le type de __UNK__ % des forêts ; il est alors déduit du voisinage. Les forêts comprennent les bois clairs, dès 15 % de couvert. Vergers, oliveraies et vignes y sont classés en bois ou en landes.</p>
     <p>Relief et fonds marins : <a href="https://doi.org/10.25921/fd45-gt74">ETOPO 2022</a>, NOAA NCEI. Occupation du sol 2019 : <a href="https://doi.org/10.5281/zenodo.3939050">Copernicus Global Land Service LC100 v3</a>, Buchhorn et al. Cours d’eau : <a href="https://www.hydrosheds.org/hydroatlas">RiverATLAS v1.0</a>, Linke et al. 2019, Lehner et Grill 2013. Ces deux derniers jeux sont sous licence <a href="https://creativecommons.org/licenses/by/4.0/deed.fr">CC BY 4.0</a> et ont été modifiés.</p>
     <p>Nuances de verdeur : NASA Blue Marble, par GIBS. Noms : Natural Earth. <a href="https://github.com/gogoshaka/europe-sans-villes">Code et données sur GitHub</a>.</p><!--WEB-->

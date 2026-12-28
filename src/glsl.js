@@ -63,6 +63,7 @@ uniform float uEs;                // idem pour l'ombrage, plafonné
 uniform vec3 uSun, uSunC, uSkyC, uGndC, uFog, uCam;
 uniform float uMask, uDim;        // milieux isolés (bits) et force de l'isolement
 uniform float uShow;              // fleuves
+uniform float uReal;              // 1 : hauteurs réelles, 0 : relief accentué
 uniform float uOut;               // estompage hors d'Europe
 uniform float uFull;              // texels par maille de donnée (1 = pleine résolution)
 
@@ -87,7 +88,7 @@ vec3 classColor(int c, vec3 clim, float h, vec4 n, vec4 m){
   else if (c == 9) { float k = m.b; vec3 t = k < .24 ? vec3(.70,.93,.60) : k < .62 ? vec3(1.12,1.05,.90) : k < .84 ? vec3(.93,.99,.80) : vec3(.98,.86,.74); a *= mix(vec3(.95,.98,.84), t, .8*m.a); a *= .92 + .16*fract(k*7.3); }
   else if (c == 11) a = mix(a, ${v3('#8e8a86')}, alp*.75);
   float top = h - treeline(clim.g) + (n.g - .5)*420.;
-  if (c != 12) { a = mix(a, vec3(.40,.375,.345), .82*smoothstep(150., 560., top)); a = mix(a, vec3(.88,.92,.97), .95*smoothstep(480., 980., top)); }
+  if (c != 12) { a = mix(a, vec3(.40,.375,.345), .82*(1. - .35*uReal)*smoothstep(150., 560. + 250.*uReal, top)); a = mix(a, vec3(.88,.92,.97), .95*smoothstep(480. + 520.*uReal, 980. + 620.*uReal, top)); }
   return a*(.88 + .24*n.r)*(.94 + .12*n.g);
 }
 vec3 isolate(vec3 a, int c){
@@ -111,7 +112,9 @@ vec2 shade(vec4 a){                // soleil visible, ouverture du ciel
   return vec2(1. - smoothstep(-.10, .16, s.r - tn), 1. - s.g/sqrt(1. + s.g*s.g));
 }
 vec2 light(vec2 uv){ return shade(mix(texture(uLight, uv), texture(uLight2, uv), uLm)); }
-vec3 haze(vec3 c, vec3 p){ float d = distance(p, uCam), r = d/max(uCam.y, .5); return mix(c, uFog, .34*smoothstep(1.7, 5.5, r)); }
+float low(){ return smoothstep(9., 3., uCam.y); }        // vue aérienne plutôt que maquette posée sur une table
+float far(vec3 p){ return smoothstep(5., 17., distance(p, uCam)/max(uCam.y, .1))*low(); }
+vec3 haze(vec3 c, vec3 p){ return mix(c, uFog, max(.34*smoothstep(1.7, 5.5, distance(p, uCam)/max(uCam.y, .1)), far(p))); }
 `;
 
 const TONE = /* glsl */ `
@@ -377,7 +380,7 @@ void main(){
     vec3 c = deep(y*.85 + 25.)*(uSkyC*.75 + uSunC*.62*li);
     c = mix(c, vec3(.75,.92,.95), .55*smoothstep(max(.022, fwidth(vP.y)*2.2), .0, -vP.y));
     c = mix(c, vec3(luma(c))*vec3(.92,1.,1.08)*1.1, (has(uMask, 15) ? 0. : uDim)*.55);
-    o = vec4(tone(c), mix(.70, .93, smoothstep(0., 3500., y))); return;
+    o = vec4(tone(haze(c, vP)), mix(.70, .93, smoothstep(0., 3500., y))); return;
   }
   float dpt = vHt - vP.y;
   vec4 n = texture(uNoise, vec2(al*.035, vP.y*.10)), n2 = texture(uNoise, vec2(al*.45, vP.y*2.6)), n3 = texture(uNoise, vec2(al*.11, .37));
@@ -388,7 +391,7 @@ void main(){
   c *= .90 + .20*n2.g; c *= .86 + .14*smoothstep(0., aa*2., fe);
   if (vHt > 0.) c = mix(${v3('#54452f')}, c, smoothstep(.015, .05, dpt));
   c *= mix(1., .62, smoothstep(.25, 1., -vP.y/uBase));
-  o = vec4(tone(c*(uSunC*.62*li + uSkyC*.55)), 1.);
+  o = vec4(tone(haze(c*(uSunC*.62*li + uSkyC*.55), vP)), 1.);
 }`;
 
 export const GROUND_FS =
@@ -401,12 +404,25 @@ void main(){
   float s = .55*box(p - off, SIZE*.5, 2.2) + .35*box(p - off*.3, SIZE*.5 - .1, .55) + .22*box(p, SIZE*.5 + 1., 7.);
   float r = length(p*vec2(.86, 1.))/95.;
   vec3 c = mix(uBg0, uBg1, smoothstep(.12, 1., r));
-  o = vec4(c*(1. - clamp(s, 0., .82)*vec3(.80,.84,.90)) + (hash(gl_FragCoord.xy) - .5)/128., 1.);
+  o = vec4(mix(c*(1. - clamp(s, 0., .82)*vec3(.80,.84,.90)), tone(uFog), far(vP)) + (hash(gl_FragCoord.xy) - .5)/128., 1.);
 }`;
 export const GROUND_VS =
   COMMON +
   `in vec3 position; uniform mat4 viewMatrix, projectionMatrix; uniform float uBase; out vec3 vP;
 void main(){ vP = vec3(position.x*900., -uBase, position.z*900.); gl_Position = projectionMatrix*viewMatrix*vec4(vP, 1.); }`;
+
+// ---------------------------------------------------------------- fond : ciel en vue aérienne, sinon le décor
+export const SKY_VS =
+  COMMON +
+  /* glsl */ `uniform mat4 uInv; out vec3 vD;
+void main(){ vec2 p = vec2(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1.); vec4 a = uInv*vec4(p, 1., 1.); vD = a.xyz/a.w - uCam; gl_Position = vec4(p, 0., 1.); }`;
+export const SKY_FS =
+  FRAG +
+  /* glsl */ `in vec3 vD; out vec4 o; uniform vec3 uBg1;
+void main(){
+  float up = max(normalize(vD).y, 0.); vec3 c = mix(tone(uFog), vec3(.42, .60, .80), 1. - exp(-up*7.));
+  o = vec4(mix(uBg1, c, low()) + (hash(gl_FragCoord.xy) - .5)/128., 1.);
+}`;
 
 // ---------------------------------------------------------------- arbres
 export const TREE_VS =

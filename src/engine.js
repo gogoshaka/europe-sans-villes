@@ -21,7 +21,7 @@ export class Engine {
     this.light = 0;
     this.albDirty = true;
     this.E = 0;
-    this.trees = true;
+    this.trees = false;
     this.cache = new Map();
     this.stamp = new Uint16Array(32 * 27); // tuiles reçues, par carré de 256 mailles
     this.relight = []; // zones dont l'éclairage fin est à refaire
@@ -120,6 +120,8 @@ export class Engine {
       uLm: v(0),
       uE: v(0),
       uEs: v(0),
+      uReal: v(1),
+      uInv: v(new T.Matrix4()),
       uSun: V(0, 1, 0),
       uSunC: V(1.42, 1.25, 1.02),
       uSkyC: V(0.27, 0.35, 0.47),
@@ -299,6 +301,9 @@ export class Engine {
       g.rotateX(-Math.PI / 2);
       return g;
     };
+    const full = new T.BufferGeometry();
+    full.setAttribute('position', new T.BufferAttribute(new Float32Array(9), 3));
+    this.sky = add(full, this.mat(G.SKY_VS, G.SKY_FS, {}, { depthTest: false, depthWrite: false }), -1);
     this.ground = add(plane(), this.mat(G.GROUND_VS, G.GROUND_FS), 0);
     const N = 1500,
       sp = [],
@@ -545,11 +550,17 @@ export class Engine {
   }
 
   // --- réglages
-  setRelief(x) {
+  // x : facteur appliqué aux hauteurs ; shade : le même pour les ombres ; tall : 0 relief réel, 1 accentué
+  setRelief(x, shade, tall) {
     this.E = x;
     this.u.uE.value = x / 1e5;
-    this.u.uEs.value = (x < 11 ? x : 11 + (x - 11) * 0.1) / 1e5;
+    this.u.uEs.value = shade / 1e5;
     this.u.uBase.value = (5450 * x) / 1e5 + 0.42;
+    this.u.uGrow.value = tall;
+    if (this.u.uReal.value !== 1 - tall) {
+      this.u.uReal.value = 1 - tall;
+      this.albDirty = true;
+    }
     this.selKey = '';
     this.dirty = true;
   }
@@ -645,6 +656,7 @@ export class Engine {
     c.updateProjectionMatrix();
     this.u.uCam.value.copy(c.position);
     c.updateMatrixWorld();
+    this.u.uInv.value.multiplyMatrices(c.matrixWorld, c.projectionMatrixInverse);
     this.select();
     if (this.plantAt && now > this.plantAt) this.plant();
     this.r.info.reset();
